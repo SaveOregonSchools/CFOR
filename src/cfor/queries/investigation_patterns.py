@@ -7,7 +7,7 @@ import re
 from typing import Iterable, List, Sequence, Tuple
 
 from cfor.common import connect_ro, html_escape, parse_id_list
-from cfor.review_store import review_action_html
+from cfor.review_store import filter_excluded_rows, review_action_html
 
 
 META = {
@@ -560,6 +560,7 @@ def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options:
         explanation = _explanation(row)
         transaction_id_text = ", ".join(transaction_ids)
         penalty_context = _penalty_context(conn, committee_ids, penalty_cache)
+        interest_score = _score(row, bool(shared_people), options["max_days"])
         payload = {
             "pattern_type": row["pattern_type"],
             "first_date": row["first_date"],
@@ -567,13 +568,14 @@ def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options:
             "committee_ids": ", ".join(str(value) for value in committee_ids),
             "transaction_ids": transaction_id_text,
             "explanation": explanation,
+            "interest_score": interest_score,
         }
         finding_id, review_action = review_action_html(
             META["key"], payload
         )
         formatted.append(
             (
-                _score(row, bool(shared_people), options["max_days"]),
+                interest_score,
                 row["pattern_type"],
                 row["first_date"],
                 row["last_date"],
@@ -613,7 +615,7 @@ def _query(form) -> List[Tuple]:
             raw_rows.extend(_two_step_rows(conn, options))
         if selected in {"all", "cycle"}:
             raw_rows.extend(_cycle_rows(conn, options))
-        return _format_rows(conn, raw_rows, options)
+        return filter_excluded_rows(_format_rows(conn, raw_rows, options))
     finally:
         conn.close()
 

@@ -1,6 +1,6 @@
 # CFOR
 
-CFOR (Campaign Finance for Oregon, pronounced “see-fore”) is a local web application for searching and analyzing Oregon campaign finance data. It provides focused queries for transactions, filers, contributors and payees, addresses, committee transfers, amended transactions, Oregon penalty notices, explainable investigation patterns, saved investigator reviews, and optional natural-language database questions through a local Ollama model.
+CFOR (Campaign Finance for Oregon, pronounced “see-fore”) is a local web application for searching, analyzing, and investigating Oregon campaign finance data. It provides focused queries for transactions, filers, contributors and payees, addresses, committee transfers, amended transactions, Oregon penalty notices, explainable money-movement and reporting patterns, saved investigation cases, and optional natural-language database questions through a local Ollama model.
 
 The application reads a local SQLite database in read-only mode. Campaign finance data and generated exports are intentionally not stored in this repository.
 
@@ -25,7 +25,7 @@ py -m venv .venv
 Place a database at `data/oregon_cf.db`, or point CFOR at an existing database:
 
 ```powershell
-$env:OR_CF_DB_PATH = "C:\Projects\CFDB\DB\oregon_cf.db"
+$env:OR_CF_DB_PATH = "C:\CampaignData\oregon_cf.db"
 ```
 
 The environment variable takes precedence over the default project-local path.
@@ -79,9 +79,20 @@ OLLAMA_TIMEOUT=180
 
 Separate fallback endpoints with commas. The **Ask the Campaign Finance Database** module sends only its schema guide and your question to those endpoints; database rows and results remain local. Generated SQL is shown in the results and must pass CFOR's conservative validator: one `SELECT`/`WITH` statement, approved tables and qualified columns, a numeric limit of 500 or fewer, no write/admin keywords, read-only SQLite access, and a 30-second execution cutoff. You can also paste SQL into manual validation mode without contacting Ollama.
 
-## Saved investigation reviews
+## Investigation workflow
 
-Pattern-result rows include a local save/review control. A saved lead records a stable finding ID, investigation name, human review label, notes, committee IDs, transaction IDs, dates, and explanation in `data/cfor_reviews.db`. This sidecar database is ignored by Git and can be relocated with `CFOR_REVIEWS_DB_PATH`.
+Pattern-result rows include a local save/review control. A saved lead records a stable finding ID, investigation name, human review label, notes, interest score, committee IDs, transaction IDs, dates, and explanation in `data/cfor_reviews.db`. This sidecar database is ignored by Git and can be relocated with `CFOR_REVIEWS_DB_PATH`.
+
+Open the **Investigation Dashboard** from the home page to:
+
+- create and organize cases with a scope note and open, paused, or closed status;
+- edit finding labels and notes or exclude an exact reviewed result from future detector output;
+- inspect an attached transaction and penalty timeline and committee-money network;
+- review detector feedback and false-positive rates by pattern type;
+- export a case evidence CSV or printable evidence report; and
+- optionally generate a structured evidence brief with the configured local Ollama model.
+
+The evidence-brief prompt requires the model to separate observations from inferences, list benign explanations, recommend follow-up checks, and avoid legal conclusions. It sends only the saved detector record to the configured local endpoint; it does not send database rows, addresses, or employer fields.
 
 ## Build a database
 
@@ -110,9 +121,17 @@ The query modules live in `src/cfor/queries`. Each module supplies metadata, for
 The Investigation Patterns module detects return flows, two-step committee
 paths, and three-committee cycles. The Committee Activity Patterns module adds
 rapid outbound hub/spoke dispersal, repeated-amount bursts to multiple
-committees, and year-over-year transfer activity shifts. They rank patterns
-using transparent features such as timing, amount similarity, counterparties,
-corroborating reports, and shared transaction-filing names.
+committees, and year-over-year transfer activity shifts. Cross-Committee
+Coordination Patterns adds synchronized equal-amount transfers, converging
+funding bursts, and rapid pass-through/dispersal observations. These modules
+rank patterns using transparent features such as timing, amount similarity,
+counterparties, corroborating reports, and shared transaction-filing names.
+
+Reporting & Compliance Review applies the versioned observational ruleset in
+`src/cfor/rules/reporting_observations_v1.json` to recorded filing delays,
+late-filing clusters, rare transaction-version changes, and selected penalty
+statuses. The ruleset is deliberately versioned and descriptive: it does not
+encode or claim Oregon legal deadlines, excuses, liability, or violations.
 
 Results are research leads for human review; they do not establish common
 control, improper conduct, or a violation of law. Historical penalty totals are

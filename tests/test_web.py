@@ -34,7 +34,8 @@ def test_home_lists_modules_and_data_details(web) -> None:
     assert b"About the data" in response.data
     assert b"Public Records Request" in response.data
     assert b"January 28, 2026" in response.data
-    assert response.data.count(b'class="module-button"') == 15
+    assert response.data.count(b'class="module-button"') == 17
+    assert b"Open Investigation Dashboard" in response.data
     assert b'class="home-overview"' in response.data
     assert b'aria-label="Home"' not in response.data
     assert web.DEFAULT_PORT == 5180
@@ -108,7 +109,7 @@ def test_logo_asset_is_served(web) -> None:
     assert response.mimetype == "image/png"
 
 
-def test_review_route_saves_finding_and_redirects_to_ledger(web) -> None:
+def test_review_route_saves_finding_and_redirects_to_case(web) -> None:
     payload = {
         "pattern_type": "Return flow",
         "first_date": "2026-01-01",
@@ -133,7 +134,33 @@ def test_review_route_saves_finding_and_redirects_to_ledger(web) -> None:
         follow_redirects=True,
     )
     assert response.status_code == 200
-    assert response.request.path == "/query/saved_findings"
-    assert b"Finding saved" in response.data
+    assert response.request.path.startswith("/investigations/")
+    assert b"Investigation Dashboard" in response.data
     assert b"Example review" in response.data
     assert b"follow_up" in response.data
+
+
+def test_case_dashboard_create_update_and_export(web) -> None:
+    client = web.app.test_client()
+    dashboard = client.get("/investigations")
+    assert dashboard.status_code == 200
+    assert b"Detector feedback" in dashboard.data
+
+    created = client.post(
+        "/investigations/create",
+        data={"name": "Export test", "summary": "Check selected activity."},
+        follow_redirects=True,
+    )
+    assert created.status_code == 200
+    assert b"Export test" in created.data
+    case_path = created.request.path
+
+    report = client.get(case_path + "/report")
+    assert report.status_code == 200
+    assert b"CFOR Evidence Report" in report.data
+    assert b"not legal conclusions" in report.data
+
+    evidence = client.get(case_path + "/evidence.csv")
+    assert evidence.status_code == 200
+    assert evidence.mimetype == "text/csv"
+    assert b"record_type,record_id,date" in evidence.data

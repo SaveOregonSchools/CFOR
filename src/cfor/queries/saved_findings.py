@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Iterable, List, Tuple
 
 from cfor.common import html_escape
-from cfor.review_store import REVIEW_LABELS, connect_reviews
+from cfor.review_store import REVIEW_LABELS, connect_reviews, investigation_key
 
 
 META = {
@@ -22,18 +22,24 @@ HEADERS = [
     "finding_id",
     "investigation_name",
     "review_label",
+    "excluded",
     "pattern_type",
+    "interest_score",
     "first_date",
     "last_date",
     "committee_ids",
     "transaction_ids",
     "explanation",
     "notes",
+    "exclusion_reason",
+    "ai_summary",
     "source_module",
     "created_at",
     "updated_at",
+    "case",
 ]
 META["headers"] = HEADERS
+META["trusted_html_columns"] = ["case"]
 
 
 def _label_options(selected: str) -> str:
@@ -113,13 +119,17 @@ def _query(form) -> List[Tuple]:
                 finding_id,
                 investigation_name,
                 review_label,
+                excluded,
                 pattern_type,
+                interest_score,
                 first_date,
                 last_date,
                 committee_ids,
                 transaction_ids,
                 explanation,
                 notes,
+                exclusion_reason,
+                ai_summary,
                 source_module,
                 created_at,
                 updated_at
@@ -130,7 +140,17 @@ def _query(form) -> List[Tuple]:
             """,
             params,
         ).fetchall()
-    return [tuple(row) for row in rows]
+    output = []
+    for row in rows:
+        values = list(row)
+        name = str(row[1] or "Unfiled")
+        key = investigation_key(name)
+        values.append(
+            f'<a class="module-button" href="/investigations/{html_escape(key)}">'
+            f'Open {html_escape(name)}</a>'
+        )
+        output.append(tuple(values))
+    return output
 
 
 def run(form):
@@ -138,4 +158,8 @@ def run(form):
 
 
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return [row[:-1] for row in _query(form)]
+
+
+def export_headers(form):
+    return HEADERS[:-1]

@@ -297,6 +297,9 @@ def _call_messages(messages: list[dict], model: str) -> Tuple[str, str]:
             "model": model,
             "messages": messages,
             "stream": False,
+            # Thinking-capable Qwen models can otherwise spend the entire
+            # prediction budget in message.thinking and return empty content.
+            "think": False,
             "keep_alive": "30m",
             "options": {
                 "temperature": 0.1,

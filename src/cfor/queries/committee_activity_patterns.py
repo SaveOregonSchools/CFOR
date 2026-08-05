@@ -10,7 +10,7 @@ from statistics import mean
 from typing import Iterable, List, Tuple
 
 from cfor.common import connect_ro, html_escape, parse_id_list
-from cfor.review_store import review_action_html
+from cfor.review_store import filter_excluded_rows, review_action_html
 
 
 META = {
@@ -527,6 +527,7 @@ def _format(conn: sqlite3.Connection, findings: list[dict], options: dict) -> Li
         comparison = finding.get("comparison_period", "")
         change_ratio = finding.get("change_ratio")
         explanation = _explanation(finding, focus_label)
+        interest_score = _score(finding, options["window_days"])
         payload = {
             "pattern_type": finding["pattern_type"],
             "first_date": finding["first_date"],
@@ -534,11 +535,12 @@ def _format(conn: sqlite3.Connection, findings: list[dict], options: dict) -> Li
             "committee_ids": ", ".join(committee_ids),
             "transaction_ids": finding["transaction_ids"],
             "explanation": explanation,
+            "interest_score": interest_score,
         }
         finding_id, review_action = review_action_html(META["key"], payload)
         output.append(
             (
-                _score(finding, options["window_days"]),
+                interest_score,
                 finding["pattern_type"],
                 finding["first_date"],
                 finding["last_date"],
@@ -578,7 +580,7 @@ def _query(form) -> List[Tuple]:
             findings.extend(_repeated_amount_bursts(conn, options))
         if selected in {"all", "annual_shift"}:
             findings.extend(_annual_shifts(conn, options))
-        return _format(conn, findings, options)
+        return filter_excluded_rows(_format(conn, findings, options))
     finally:
         conn.close()
 

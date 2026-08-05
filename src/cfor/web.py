@@ -3,10 +3,12 @@ import importlib
 import io
 import os
 import pkgutil
+import re
 import sys
 import traceback
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlencode
 
 from flask import Flask, Response, redirect, render_template_string, request, url_for
 
@@ -296,6 +298,76 @@ BASE_CSS = """
     padding: 8px;
     border-radius: 6px;
   }
+  .dashboard-link {
+    margin-top: 22px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border: 1px solid var(--primary-dark);
+    border-radius: 7px;
+    background: var(--primary);
+    color: #fff;
+    font-weight: 700;
+    text-decoration: none;
+  }
+  .dashboard-link:hover { background: var(--primary-dark); }
+  .case-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 14px;
+    margin: 16px 0 24px;
+  }
+  .case-card, .finding-card, .stat-card {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px;
+    background: #fff;
+  }
+  .case-card h3, .finding-card h3 { margin: 0 0 8px; }
+  .case-card p { margin: 6px 0; }
+  .case-meta, .eyebrow { color: var(--muted); font-size: 13px; }
+  .status-pill, .label-pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #e9f3f8;
+    color: var(--primary-dark);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .stats-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+  .stat-card { min-width: 145px; }
+  .stat-card b { display: block; font-size: 22px; }
+  .case-form { display: grid; gap: 10px; }
+  .case-form label { display: grid; gap: 3px; }
+  .case-form input[type="text"], .case-form select, .case-form textarea { width: 100%; }
+  .split-view {
+    display: grid;
+    grid-template-columns: minmax(280px, 0.8fr) minmax(500px, 1.8fr);
+    gap: 18px;
+    align-items: start;
+  }
+  .panel {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px;
+    margin: 16px 0;
+    background: var(--panel);
+  }
+  .panel h2, .panel h3 { margin-top: 0; }
+  .money-network { width: 100%; min-height: 320px; background: #fff; border-radius: 6px; }
+  .money-network line { stroke: #6d91a4; opacity: .72; }
+  .money-network marker path { fill: #6d91a4; }
+  .network-node circle { fill: #e9f3f8; stroke: var(--primary-dark); stroke-width: 2; }
+  .network-node text { text-anchor: middle; font-size: 11px; pointer-events: none; }
+  .network-node .node-id { fill: var(--muted); font-size: 10px; }
+  .finding-card { margin: 12px 0; }
+  .finding-card.is-excluded { background: #f3f3f3; opacity: .82; }
+  .finding-details { line-height: 1.45; }
+  .ai-brief { white-space: pre-wrap; background: #f8fbfd; border-left: 4px solid var(--primary); padding: 12px; }
+  .empty-state { color: var(--muted); font-style: italic; }
+  .report-note { padding: 10px; background: #fff8d6; border: 1px solid #e6d37a; }
   .review-form {
     display: grid;
     gap: 5px;
@@ -318,6 +390,7 @@ BASE_CSS = """
   body.is-running button { opacity: 0.6; cursor: not-allowed; }
   @media (max-width: 900px) {
     .home-overview { grid-template-columns: 1fr; gap: 16px; }
+    .split-view { grid-template-columns: 1fr; }
   }
   @media (max-width: 700px) {
     body { padding: 14px 14px 0; }
@@ -399,6 +472,7 @@ HOME_HTML = LAYOUT_START + """
 </div>
 
 <section class="module-section" aria-labelledby="query-modules-heading">
+  <a class="dashboard-link" href="{{ url_for('investigations') }}">Open Investigation Dashboard</a>
   <h3 id="query-modules-heading">Available Query Modules</h3>
   {% if modules %}
     <div class="module-list">
@@ -414,6 +488,146 @@ HOME_HTML = LAYOUT_START + """
   {% endif %}
 </section>
 """ + LAYOUT_END
+
+INVESTIGATIONS_HTML = LAYOUT_START + """
+<div class="toolbar" style="margin-top:24px; justify-content:space-between;">
+  <div><h2 style="margin:0;">Investigation Dashboard</h2>
+    <p class="note">Organize saved pattern leads, record decisions, and export evidence.</p>
+  </div>
+</div>
+
+{% if request.args.get('created') %}<p class="success">Investigation created.</p>{% endif %}
+<section class="panel">
+  <h3>Start a case</h3>
+  <form method="post" action="{{ url_for('create_investigation_route') }}" class="case-form">
+    <label>Name<input type="text" name="name" maxlength="120" required placeholder="Example: 2026 committee transfer review"></label>
+    <label>Scope or working question<textarea name="summary" rows="3" maxlength="4000" placeholder="What are you trying to understand?"></textarea></label>
+    <div><button type="submit">Create investigation</button></div>
+  </form>
+</section>
+
+<h3>Cases</h3>
+{% if investigations %}
+  <div class="case-grid">
+    {% for item in investigations %}
+      <article class="case-card">
+        <div class="eyebrow"><span class="status-pill">{{ item.status }}</span></div>
+        <h3><a href="{{ url_for('investigation_case', key=item.investigation_key) }}">{{ item.name }}</a></h3>
+        <p>{{ item.summary or 'No scope note yet.' }}</p>
+        <p class="case-meta">
+          {{ item.finding_count }} finding(s) &middot;
+          {{ item.follow_up_count or 0 }} follow-up &middot;
+          {{ item.excluded_count or 0 }} excluded
+        </p>
+      </article>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="empty-state">No investigations have been created yet. Saving a detector finding also creates one automatically.</p>
+{% endif %}
+
+<section class="panel">
+  <h3>Detector feedback</h3>
+  <p class="note">These counts summarize your review judgments. CFOR does not automatically retune a detector until there is enough reviewed evidence to evaluate the change.</p>
+  {% if feedback %}
+    <div style="overflow:auto;"><table>
+      <thead><tr><th>Pattern</th><th>Reviewed</th><th>Useful / follow-up</th><th>Explained</th><th>False positives</th><th>Excluded</th><th>False-positive rate</th></tr></thead>
+      <tbody>{% for row in feedback %}<tr>
+        <td>{{ row.pattern_type }}</td><td>{{ row.reviewed_count }}</td><td>{{ row.useful_count }}</td>
+        <td>{{ row.explained_count }}</td><td>{{ row.false_positive_count }}</td><td>{{ row.excluded_count }}</td><td>{{ row.false_positive_pct }}%</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+  {% else %}<p class="empty-state">Feedback metrics will appear after findings are labeled or excluded.</p>{% endif %}
+</section>
+""" + LAYOUT_END
+
+CASE_HTML = LAYOUT_START + """
+<div class="toolbar" style="margin-top:24px; justify-content:space-between;">
+  <div>
+    <div class="eyebrow"><a href="{{ url_for('investigations') }}">Investigation Dashboard</a> / {{ case.investigation.status }}</div>
+    <h2 style="margin:4px 0;">{{ case.investigation.name }}</h2>
+    <p class="note">{{ case.investigation.summary or 'No scope note yet.' }}</p>
+  </div>
+  <div class="toolbar">
+    <a class="module-button" href="{{ url_for('investigation_evidence', key=case.investigation.investigation_key) }}">Evidence CSV</a>
+    <a class="module-button" href="{{ url_for('investigation_report', key=case.investigation.investigation_key) }}">Printable report</a>
+  </div>
+</div>
+{% if request.args.get('saved') %}<p class="success">Changes saved.</p>{% endif %}
+{% if request.args.get('error') %}<div class="err">{{ request.args.get('error') }}</div>{% endif %}
+
+<div class="stats-row">
+  <div class="stat-card"><b>{{ case.active_findings }}</b><span>active findings</span></div>
+  <div class="stat-card"><b>{{ case.excluded_findings }}</b><span>excluded findings</span></div>
+  <div class="stat-card"><b>{{ case.transactions|length }}</b><span>evidence rows</span></div>
+  <div class="stat-card"><b>${{ "{:,.2f}".format(case.total_amount) }}</b><span>attached transaction value</span></div>
+  <div class="stat-card"><b>{{ case.penalties|length }}</b><span>penalty records</span></div>
+</div>
+
+<div class="split-view">
+  <section class="panel">
+    <h3>Case details</h3>
+    <form method="post" action="{{ url_for('update_investigation_route', key=case.investigation.investigation_key) }}" class="case-form">
+      <label>Name<input type="text" name="name" maxlength="120" required value="{{ case.investigation.name }}"></label>
+      <label>Status<select name="status">{% for status in ['open','paused','closed'] %}<option value="{{ status }}" {% if case.investigation.status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}</select></label>
+      <label>Scope or working question<textarea name="summary" rows="5" maxlength="4000">{{ case.investigation.summary or '' }}</textarea></label>
+      <div><button type="submit">Save case</button></div>
+    </form>
+  </section>
+  <section class="panel">
+    <h3>Attached money movement</h3>
+    <p class="hint">Arrows show direction. Line width represents the total value of attached evidence, not all transactions involving a committee.</p>
+    {{ case.network_svg | safe }}
+  </section>
+</div>
+
+<section class="panel">
+  <h3>Timeline</h3>
+  {% if case.timeline %}<div style="overflow:auto; max-height:480px;"><table>
+    <thead><tr><th>Date</th><th>Event</th><th>ID</th><th>Description</th><th>Amount</th><th>Detail</th></tr></thead>
+    <tbody>{% for row in case.timeline %}<tr><td>{{ row.date }}</td><td>{{ row.event_type }}</td><td>{{ row.identifier }}</td><td>{{ row.description }}</td><td>${{ "{:,.2f}".format(row.amount) }}</td><td>{{ row.detail }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% else %}<p class="empty-state">No transaction or penalty evidence is attached yet.</p>{% endif %}
+</section>
+
+<section aria-labelledby="findings-heading">
+  <h2 id="findings-heading">Findings</h2>
+  {% for finding in case.findings %}
+    <article class="finding-card {% if finding.excluded %}is-excluded{% endif %}">
+      <div class="eyebrow"><span class="label-pill">{{ finding.review_label }}</span> &middot; {{ finding.source_module }} &middot; score {{ finding.interest_score if finding.interest_score is not none else 'not scored' }}</div>
+      <h3>{{ finding.pattern_type }}</h3>
+      <p class="finding-details">{{ finding.explanation }}</p>
+      <p class="case-meta">Dates: {{ finding.first_date }} through {{ finding.last_date }}<br>Committees: {{ finding.committee_ids }}<br>Transactions: {{ finding.transaction_ids or 'None attached' }}</p>
+      <form method="post" action="{{ url_for('update_review_route', finding_id=finding.finding_id) }}" class="case-form">
+        <input type="hidden" name="investigation_name" value="{{ case.investigation.name }}">
+        <label>Review label<select name="review_label">{% for value, label in review_labels.items() %}<option value="{{ value }}" {% if finding.review_label == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+        <label>Investigator notes<textarea name="notes" rows="3" maxlength="4000">{{ finding.notes or '' }}</textarea></label>
+        <label><span><input type="checkbox" name="excluded" value="1" {% if finding.excluded %}checked{% endif %}> Exclude this exact finding from future detector results</span></label>
+        <label>Exclusion reason<input type="text" name="exclusion_reason" maxlength="1000" value="{{ finding.exclusion_reason or '' }}" placeholder="Why should this exact result be suppressed?"></label>
+        <div><button type="submit">Save review</button></div>
+      </form>
+      {% if finding.ai_summary %}<h4>Local AI evidence brief</h4><div class="ai-brief">{{ finding.ai_summary }}</div><p class="case-meta">Model: {{ finding.ai_model }} &middot; generated {{ finding.ai_generated_at }}</p>{% endif %}
+      <form method="post" action="{{ url_for('ai_brief_route', finding_id=finding.finding_id) }}" style="margin-top:10px;">
+        <button type="submit" class="secondary">{{ 'Regenerate' if finding.ai_summary else 'Generate' }} local AI evidence brief</button>
+      </form>
+    </article>
+  {% else %}<p class="empty-state">This investigation has no saved findings yet.</p>{% endfor %}
+</section>
+""" + LAYOUT_END
+
+REPORT_HTML = """
+<!doctype html><title>{{ case.investigation.name }} - CFOR Evidence Report</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>{{ css | safe }} @media print {.no-print{display:none} body{max-width:none;padding:0}.panel{break-inside:avoid}}</style>
+<body><main>
+<div class="no-print toolbar"><a href="{{ url_for('investigation_case', key=case.investigation.investigation_key) }}">Back to case</a><button onclick="window.print()">Print</button></div>
+<h1>CFOR Evidence Report</h1><h2>{{ case.investigation.name }}</h2>
+<p><b>Status:</b> {{ case.investigation.status }}<br><b>Scope:</b> {{ case.investigation.summary or 'Not recorded' }}<br><b>Generated:</b> {{ generated_at }}</p>
+<p class="report-note"><b>Research aid:</b> Detector observations and interest scores identify records for human review. They are not legal conclusions. Penalty records are separately sourced context.</p>
+<section class="panel"><h3>Summary</h3><p>{{ case.active_findings }} active finding(s), {{ case.excluded_findings }} excluded finding(s), {{ case.transactions|length }} attached transaction record(s), and {{ case.penalties|length }} related penalty record(s).</p></section>
+<section class="panel"><h3>Findings</h3>{% for finding in case.findings %}<article><h4>{{ finding.pattern_type }}{% if finding.excluded %} (excluded){% endif %}</h4><p>{{ finding.explanation }}</p><p class="case-meta">Finding {{ finding.finding_id }}; label {{ finding.review_label }}; dates {{ finding.first_date }} through {{ finding.last_date }}; committees {{ finding.committee_ids }}; transactions {{ finding.transaction_ids or 'none' }}.</p>{% if finding.notes %}<p><b>Investigator notes:</b> {{ finding.notes }}</p>{% endif %}{% if finding.ai_summary %}<div class="ai-brief">{{ finding.ai_summary }}</div>{% endif %}</article>{% else %}<p>No findings.</p>{% endfor %}</section>
+<section class="panel"><h3>Evidence timeline</h3>{% if case.timeline %}<table><thead><tr><th>Date</th><th>Type</th><th>ID</th><th>Description</th><th>Amount</th><th>Detail</th></tr></thead><tbody>{% for row in case.timeline %}<tr><td>{{ row.date }}</td><td>{{ row.event_type }}</td><td>{{ row.identifier }}</td><td>{{ row.description }}</td><td>${{ "{:,.2f}".format(row.amount) }}</td><td>{{ row.detail }}</td></tr>{% endfor %}</tbody></table>{% else %}<p>No evidence events.</p>{% endif %}</section>
+</main></body>
+"""
 
 QUERY_HTML = LAYOUT_START + """
 <form method="post" action="{{ url_for('select') }}">
@@ -604,10 +818,15 @@ def query_page(qkey):
 
 @app.route("/reviews/save", methods=["POST"])
 def save_review():
-    from cfor.review_store import save_finding_review
+    from cfor.review_store import investigation_key, save_finding_review
 
     source_module = (request.form.get("source_module") or "").strip()
-    if source_module not in {"investigation_patterns", "committee_activity_patterns"}:
+    if source_module not in {
+        "investigation_patterns",
+        "committee_activity_patterns",
+        "coordination_patterns",
+        "reporting_review",
+    }:
         return "Unknown review source module.", 400
     try:
         save_finding_review(
@@ -620,7 +839,138 @@ def save_review():
         )
     except (ValueError, TypeError) as exc:
         return f"Could not save review: {exc}", 400
-    return redirect(url_for("query_page", qkey="saved_findings", saved="1"))
+    key = investigation_key(request.form.get("investigation_name") or "Unfiled")
+    return redirect(url_for("investigation_case", key=key, saved="1"))
+
+
+@app.route("/investigations", methods=["GET"])
+def investigations():
+    from cfor.review_store import feedback_summary, list_investigations
+
+    return render_template_string(
+        INVESTIGATIONS_HTML,
+        **_template_context(
+            title="Investigation Dashboard - CFOR",
+            investigations=[dict(row) for row in list_investigations()],
+            feedback=[dict(row) for row in feedback_summary()],
+            show_home_icon=True,
+        ),
+    )
+
+
+@app.route("/investigations/create", methods=["POST"])
+def create_investigation_route():
+    from cfor.review_store import create_investigation
+
+    name = (request.form.get("name") or "").strip()
+    if not name:
+        return "Investigation name is required.", 400
+    key = create_investigation(name, request.form.get("summary") or "")
+    return redirect(url_for("investigation_case", key=key, created="1"))
+
+
+@app.route("/investigations/<key>", methods=["GET"])
+def investigation_case(key):
+    from cfor.investigation_dashboard import build_case_data
+    from cfor.review_store import REVIEW_LABELS
+
+    case = build_case_data(key)
+    if case is None:
+        return "Investigation was not found.", 404
+    return render_template_string(
+        CASE_HTML,
+        **_template_context(
+            title=f"{case['investigation']['name']} - CFOR",
+            case=case,
+            review_labels=REVIEW_LABELS,
+            show_home_icon=True,
+        ),
+    )
+
+
+@app.route("/investigations/<key>/update", methods=["POST"])
+def update_investigation_route(key):
+    from cfor.review_store import update_investigation
+
+    try:
+        new_key = update_investigation(
+            key,
+            name=request.form.get("name") or "Unfiled",
+            summary=request.form.get("summary") or "",
+            status=request.form.get("status") or "open",
+        )
+    except ValueError as exc:
+        return f"Could not update investigation: {exc}", 400
+    return redirect(url_for("investigation_case", key=new_key, saved="1"))
+
+
+@app.route("/reviews/<finding_id>/update", methods=["POST"])
+def update_review_route(finding_id):
+    from cfor.review_store import update_finding_review
+
+    try:
+        key = update_finding_review(
+            finding_id,
+            investigation_name=request.form.get("investigation_name") or "Unfiled",
+            review_label=request.form.get("review_label") or "unreviewed",
+            notes=request.form.get("notes") or "",
+            excluded=request.form.get("excluded") == "1",
+            exclusion_reason=request.form.get("exclusion_reason") or "",
+        )
+    except ValueError as exc:
+        return f"Could not update finding: {exc}", 400
+    return redirect(url_for("investigation_case", key=key, saved="1"))
+
+
+@app.route("/reviews/<finding_id>/ai-brief", methods=["POST"])
+def ai_brief_route(finding_id):
+    from cfor.investigation_dashboard import generate_ai_brief
+    from cfor.review_store import get_finding, investigation_key
+
+    finding = get_finding(finding_id)
+    if finding is None:
+        return "Finding was not found.", 404
+    key = investigation_key(finding["investigation_name"])
+    try:
+        generate_ai_brief(finding_id)
+    except (ValueError, RuntimeError) as exc:
+        query = urlencode({"error": f"Could not generate AI brief: {exc}"})
+        return redirect(f"{url_for('investigation_case', key=key)}?{query}")
+    return redirect(url_for("investigation_case", key=key, saved="1"))
+
+
+@app.route("/investigations/<key>/evidence.csv", methods=["GET"])
+def investigation_evidence(key):
+    from cfor.investigation_dashboard import build_case_data, evidence_csv
+
+    case = build_case_data(key)
+    if case is None:
+        return "Investigation was not found.", 404
+    safe_name = re.sub(
+        r"[^a-z0-9]+", "-", case["investigation"]["name"].lower()
+    ).strip("-")[:60] or "investigation"
+    return Response(
+        evidence_csv(case),
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=cfor-{safe_name}-evidence.csv"},
+    )
+
+
+@app.route("/investigations/<key>/report", methods=["GET"])
+def investigation_report(key):
+    from cfor.investigation_dashboard import build_case_data
+
+    case = build_case_data(key)
+    if case is None:
+        return "Investigation was not found.", 404
+    return render_template_string(
+        REPORT_HTML,
+        css=BASE_CSS,
+        case=case,
+        generated_at=datetime.now().strftime("%B %-d, %Y %I:%M %p")
+        if os.name != "nt"
+        else datetime.now().strftime("%B %#d, %Y %#I:%M %p"),
+    )
 
 
 @app.route("/refresh", methods=["POST"])

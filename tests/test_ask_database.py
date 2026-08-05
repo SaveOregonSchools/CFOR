@@ -1,7 +1,36 @@
 import sqlite3
+import json
 
 import cfor.common
 from cfor.queries import ask_database
+
+
+def test_ollama_call_disables_thinking_for_complete_content(monkeypatch) -> None:
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {"message": {"content": "SELECT f.filer_id FROM filers AS f LIMIT 1"}}
+            ).encode()
+
+    def fake_urlopen(request, timeout):
+        captured.update(json.loads(request.data.decode()))
+        return FakeResponse()
+
+    monkeypatch.setattr(ask_database, "OLLAMA_ENDPOINTS", ["http://local/api/chat"])
+    monkeypatch.setattr(ask_database.urllib.request, "urlopen", fake_urlopen)
+    status, _ = ask_database._call_messages(
+        [{"role": "user", "content": "test"}], "qwen3.5:9b"
+    )
+    assert status == "ok"
+    assert captured["think"] is False
 
 
 def test_sql_validator_allows_curated_read_only_query() -> None:

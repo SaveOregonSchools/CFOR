@@ -1,10 +1,14 @@
 import sqlite3
+import html
+import json
+import re
 
 import pytest
 
 import cfor.common
 from cfor.investigation_schema import create_investigation_tables
 from cfor.queries import investigation_patterns
+from cfor.review_store import save_finding_review, update_finding_review
 
 
 COLUMNS_SQL = """
@@ -95,6 +99,7 @@ def investigation_db(tmp_path, monkeypatch):
         create_investigation_tables(conn)
 
     monkeypatch.setattr(cfor.common, "DB_PATH", db_path)
+    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "reviews.db"))
     return db_path
 
 
@@ -141,6 +146,30 @@ def test_return_flow_detector_is_explainable(investigation_db) -> None:
     assert "later moved back" in rows[0][15]
 
 
+def test_excluding_exact_finding_suppresses_repeat(investigation_db) -> None:
+    form = {
+        "committee_id": "1", "pattern_type": "return_flow",
+        "start_date": "2026-01-01", "end_date": "2026-02-28",
+        "min_amount": "800", "max_days": "60", "min_similarity": "80",
+        "max_rows": "20",
+    }
+    row = investigation_patterns._query(form)[0]
+    encoded = re.search(r'name="finding_json" value="([^"]+)"', row[-1]).group(1)
+    payload = json.loads(html.unescape(encoded))
+    save_finding_review(
+        finding_id=row[-2], source_module="investigation_patterns",
+        finding_json=json.dumps(payload), investigation_name="Suppression test",
+        review_label="false_positive", notes="Known duplicate presentation.",
+    )
+    update_finding_review(
+        row[-2], investigation_name="Suppression test",
+        review_label="false_positive", notes="Known duplicate presentation.",
+        excluded=True, exclusion_reason="Exact finding reviewed.",
+    )
+
+    assert investigation_patterns._query(form) == []
+
+
 @pytest.mark.parametrize(
     ("pattern_type", "start_date", "end_date", "expected_label"),
     [
@@ -165,4 +194,3 @@ def test_path_detectors(investigation_db, pattern_type, start_date, end_date, ex
     assert len(rows) == 1
     assert rows[0][1] == expected_label
     assert "Committee C (3)" in rows[0][7]
-

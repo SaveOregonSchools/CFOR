@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+from typing import Iterable
 
 from cfor.common import PROJECT_ROOT, html_escape
 
@@ -50,9 +51,15 @@ def _initialize(conn: sqlite3.Connection) -> None:
             committee_ids TEXT,
             transaction_ids TEXT,
             explanation TEXT,
+            interest_score REAL,
             investigation_name TEXT NOT NULL DEFAULT 'Unfiled',
             review_label TEXT NOT NULL DEFAULT 'unreviewed',
             notes TEXT,
+            excluded INTEGER NOT NULL DEFAULT 0,
+            exclusion_reason TEXT,
+            ai_summary TEXT,
+            ai_model TEXT,
+            ai_generated_at TEXT,
             finding_json TEXT NOT NULL,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
@@ -66,9 +73,98 @@ def _initialize(conn: sqlite3.Connection) -> None:
             ON finding_reviews(investigation_name, updated_at);
         CREATE INDEX IF NOT EXISTS idx_finding_reviews_label
             ON finding_reviews(review_label, updated_at);
+
+        CREATE TABLE IF NOT EXISTS investigations (
+            investigation_key TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            summary TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            CHECK (status IN ('open', 'paused', 'closed'))
+        );
         """
     )
+    existing_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(finding_reviews)")
+    }
+    migrations = {
+        "interest_score": "ALTER TABLE finding_reviews ADD COLUMN interest_score REAL",
+        "excluded": "ALTER TABLE finding_reviews ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0",
+        "exclusion_reason": "ALTER TABLE finding_reviews ADD COLUMN exclusion_reason TEXT",
+        "ai_summary": "ALTER TABLE finding_reviews ADD COLUMN ai_summary TEXT",
+        "ai_model": "ALTER TABLE finding_reviews ADD COLUMN ai_model TEXT",
+        "ai_generated_at": "ALTER TABLE finding_reviews ADD COLUMN ai_generated_at TEXT",
+    }
+    for column, sql in migrations.items():
+        if column not in existing_columns:
+            conn.execute(sql)
+    existing_investigations = {
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT investigation_name FROM finding_reviews"
+        ).fetchall()
+        if row[0]
+    }
+    for name in existing_investigations:
+        cleaned_name = str(name).strip()[:120] or "Unfiled"
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO investigations (
+                investigation_key, name, summary, status, created_at, updated_at
+            ) VALUES (?, ?, '', 'open',
+                      STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now'),
+                      STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            """,
+            (investigation_key(cleaned_name), cleaned_name),
+        )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_finding_reviews_excluded "
+        "ON finding_reviews(excluded, finding_id)"
+    )
     conn.commit()
+
+
+def investigation_key(name: str) -> str:
+    normalized = " ".join((name or "Unfiled").strip().casefold().split()) or "unfiled"
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def _ensure_investigation(
+    conn: sqlite3.Connection,
+    name: str,
+    summary: str = "",
+    status: str = "",
+) -> str:
+    cleaned_name = (name or "Unfiled").strip()[:120] or "Unfiled"
+    requested_status = status if status in {"open", "paused", "closed"} else ""
+    insert_status = requested_status or "open"
+    key = investigation_key(cleaned_name)
+    conn.execute(
+        """
+        INSERT INTO investigations (
+            investigation_key, name, summary, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?,
+                  STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now'),
+                  STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        ON CONFLICT(investigation_key) DO UPDATE SET
+            name = excluded.name,
+            summary = CASE
+                WHEN excluded.summary <> '' THEN excluded.summary
+                ELSE investigations.summary
+            END,
+            status = CASE WHEN ? <> '' THEN excluded.status ELSE investigations.status END,
+            updated_at = STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now')
+        """,
+        (
+            key,
+            cleaned_name,
+            (summary or "").strip()[:4000],
+            insert_status,
+            requested_status,
+        ),
+    )
+    return key
 
 
 def stable_finding_id(source_module: str, payload: dict) -> str:
@@ -108,6 +204,7 @@ def save_finding_review(
     notes = (notes or "").strip()[:4000]
 
     with connect_reviews() as conn:
+        _ensure_investigation(conn, investigation_name)
         conn.execute(
             """
             INSERT INTO finding_reviews (
@@ -119,13 +216,14 @@ def save_finding_review(
                 committee_ids,
                 transaction_ids,
                 explanation,
+                interest_score,
                 investigation_name,
                 review_label,
                 notes,
                 finding_json,
                 created_at,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                       STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now'),
                       STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now'))
             ON CONFLICT(finding_id) DO UPDATE SET
@@ -134,6 +232,7 @@ def save_finding_review(
                 notes = excluded.notes,
                 finding_json = excluded.finding_json,
                 explanation = excluded.explanation,
+                interest_score = excluded.interest_score,
                 updated_at = STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now')
             """,
             (
@@ -145,12 +244,203 @@ def save_finding_review(
                 str(payload.get("committee_ids", ""))[:1000],
                 str(payload.get("transaction_ids", ""))[:4000],
                 str(payload.get("explanation", ""))[:4000],
+                float(payload["interest_score"])
+                if payload.get("interest_score") not in (None, "")
+                else None,
                 investigation_name,
                 review_label,
                 notes,
                 json.dumps(payload, sort_keys=True, separators=(",", ":")),
             ),
         )
+
+
+def create_investigation(name: str, summary: str = "") -> str:
+    with connect_reviews() as conn:
+        return _ensure_investigation(conn, name, summary, "open")
+
+
+def update_investigation(
+    key: str,
+    *,
+    name: str,
+    summary: str,
+    status: str,
+) -> str:
+    cleaned_name = (name or "Unfiled").strip()[:120] or "Unfiled"
+    with connect_reviews() as conn:
+        current = conn.execute(
+            "SELECT name FROM investigations WHERE investigation_key = ?", (key,)
+        ).fetchone()
+        if not current:
+            raise ValueError("Investigation was not found.")
+        new_key = _ensure_investigation(conn, cleaned_name, summary, status)
+        if current["name"] != cleaned_name:
+            conn.execute(
+                "UPDATE finding_reviews SET investigation_name = ?, "
+                "updated_at = STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now') "
+                "WHERE investigation_name = ?",
+                (cleaned_name, current["name"]),
+            )
+            if new_key != key:
+                conn.execute(
+                    "DELETE FROM investigations WHERE investigation_key = ?", (key,)
+                )
+        return new_key
+
+
+def update_finding_review(
+    finding_id: str,
+    *,
+    investigation_name: str,
+    review_label: str,
+    notes: str,
+    excluded: bool,
+    exclusion_reason: str,
+) -> str:
+    if review_label not in REVIEW_LABELS:
+        raise ValueError("Unknown review label.")
+    cleaned_name = (investigation_name or "Unfiled").strip()[:120] or "Unfiled"
+    with connect_reviews() as conn:
+        _ensure_investigation(conn, cleaned_name)
+        cursor = conn.execute(
+            """
+            UPDATE finding_reviews
+            SET investigation_name = ?, review_label = ?, notes = ?,
+                excluded = ?, exclusion_reason = ?,
+                updated_at = STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now')
+            WHERE finding_id = ?
+            """,
+            (
+                cleaned_name,
+                review_label,
+                (notes or "").strip()[:4000],
+                1 if excluded else 0,
+                (exclusion_reason or "").strip()[:1000],
+                finding_id,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("Finding was not found.")
+    return investigation_key(cleaned_name)
+
+
+def store_ai_summary(finding_id: str, summary: str, model: str) -> None:
+    with connect_reviews() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE finding_reviews
+            SET ai_summary = ?, ai_model = ?,
+                ai_generated_at = STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now'),
+                updated_at = STRFTIME('%Y-%m-%dT%H:%M:%SZ', 'now')
+            WHERE finding_id = ?
+            """,
+            ((summary or "").strip()[:12000], (model or "").strip()[:120], finding_id),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("Finding was not found.")
+
+
+def get_finding(finding_id: str) -> sqlite3.Row | None:
+    with connect_reviews() as conn:
+        return conn.execute(
+            "SELECT * FROM finding_reviews WHERE finding_id = ?", (finding_id,)
+        ).fetchone()
+
+
+def get_investigation(key: str) -> sqlite3.Row | None:
+    with connect_reviews() as conn:
+        return conn.execute(
+            "SELECT * FROM investigations WHERE investigation_key = ?", (key,)
+        ).fetchone()
+
+
+def findings_for_investigation(key: str) -> list[sqlite3.Row]:
+    with connect_reviews() as conn:
+        investigation = conn.execute(
+            "SELECT name FROM investigations WHERE investigation_key = ?", (key,)
+        ).fetchone()
+        if not investigation:
+            return []
+        return conn.execute(
+            """
+            SELECT * FROM finding_reviews
+            WHERE investigation_name = ?
+            ORDER BY excluded, updated_at DESC, finding_id
+            """,
+            (investigation["name"],),
+        ).fetchall()
+
+
+def list_investigations() -> list[sqlite3.Row]:
+    with connect_reviews() as conn:
+        return conn.execute(
+            """
+            SELECT
+                i.investigation_key,
+                i.name,
+                i.summary,
+                i.status,
+                i.created_at,
+                i.updated_at,
+                COUNT(f.finding_id) AS finding_count,
+                SUM(CASE WHEN f.review_label = 'follow_up' THEN 1 ELSE 0 END) AS follow_up_count,
+                SUM(CASE WHEN f.review_label = 'interesting' THEN 1 ELSE 0 END) AS interesting_count,
+                SUM(CASE WHEN f.review_label = 'false_positive' THEN 1 ELSE 0 END) AS false_positive_count,
+                SUM(CASE WHEN f.excluded = 1 THEN 1 ELSE 0 END) AS excluded_count,
+                MAX(f.updated_at) AS last_finding_update
+            FROM investigations AS i
+            LEFT JOIN finding_reviews AS f ON f.investigation_name = i.name
+            GROUP BY i.investigation_key, i.name, i.summary, i.status,
+                     i.created_at, i.updated_at
+            ORDER BY
+                CASE i.status WHEN 'open' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,
+                COALESCE(MAX(f.updated_at), i.updated_at) DESC,
+                i.name
+            """
+        ).fetchall()
+
+
+def feedback_summary() -> list[sqlite3.Row]:
+    with connect_reviews() as conn:
+        return conn.execute(
+            """
+            SELECT
+                pattern_type,
+                COUNT(*) AS reviewed_count,
+                SUM(review_label IN ('interesting', 'follow_up')) AS useful_count,
+                SUM(review_label = 'explained') AS explained_count,
+                SUM(review_label = 'false_positive') AS false_positive_count,
+                SUM(excluded = 1) AS excluded_count,
+                ROUND(100.0 * SUM(review_label = 'false_positive') / COUNT(*), 1)
+                    AS false_positive_pct
+            FROM finding_reviews
+            WHERE review_label <> 'unreviewed' OR excluded = 1
+            GROUP BY pattern_type
+            ORDER BY reviewed_count DESC, pattern_type
+            """
+        ).fetchall()
+
+
+def excluded_finding_ids(finding_ids: Iterable[str]) -> set[str]:
+    values = sorted({value for value in finding_ids if value})
+    if not values:
+        return set()
+    placeholders = ",".join("?" for _ in values)
+    with connect_reviews() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT finding_id FROM finding_reviews
+            WHERE excluded = 1 AND finding_id IN ({placeholders})
+            """,
+            values,
+        ).fetchall()
+    return {row[0] for row in rows}
+
+
+def filter_excluded_rows(rows: list[tuple], finding_id_index: int = -2) -> list[tuple]:
+    excluded = excluded_finding_ids(row[finding_id_index] for row in rows)
+    return [row for row in rows if row[finding_id_index] not in excluded]
 
 
 def review_action_html(source_module: str, payload: dict) -> tuple[str, str]:
