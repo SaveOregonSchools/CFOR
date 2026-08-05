@@ -1,8 +1,11 @@
 import importlib
 import sqlite3
 
+import pytest
 
-def test_home_loads_query_modules(monkeypatch, tmp_path) -> None:
+
+@pytest.fixture()
+def web(monkeypatch, tmp_path):
     db_path = tmp_path / "oregon_cf.db"
     with sqlite3.connect(db_path) as conn:
         conn.execute("CREATE TABLE transactions (tran_date_iso TEXT)")
@@ -14,10 +17,82 @@ def test_home_loads_query_modules(monkeypatch, tmp_path) -> None:
     import cfor.web
 
     importlib.reload(cfor.common)
-    web = importlib.reload(cfor.web)
+    return importlib.reload(cfor.web)
+
+
+def test_home_lists_modules_and_data_details(web) -> None:
     response = web.app.test_client().get("/")
 
     assert response.status_code == 200
     assert b"Oregon Campaign Finance" in response.data
+    assert b"Available Query Modules" in response.data
     assert b"Transaction Search" in response.data
+    assert b'href="/query/transactions_search"' in response.data
+    assert b"About the data" in response.data
+    assert b"Public Records Request" in response.data
+    assert b"January 28, 2026" in response.data
+    assert response.data.count(b'class="module-button"') == 10
     assert web.DEFAULT_PORT == 5180
+
+
+def test_query_page_has_branding_footer_and_no_data_details(web) -> None:
+    response = web.app.test_client().get("/query/transactions_search")
+
+    assert response.status_code == 200
+    assert response.request.path == "/query/transactions_search"
+    assert b'aria-label="Home"' in response.data
+    assert b"/static/save-oregon-schools-logo.png" in response.data
+    assert b"Save Oregon Schools, LLC" in response.data
+    assert b"www.saveoregonschools.com" in response.data
+    assert b"AGPLv3 license" in response.data
+    assert b"Trademark notice" in response.data
+    assert b"About the data" not in response.data
+    assert b'action="/query/transactions_search"' in response.data
+
+
+def test_select_redirects_to_bookmarkable_query_url(web) -> None:
+    response = web.app.test_client().post(
+        "/select",
+        data={"qkey": "filer_lookup"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    assert response.location.endswith("/query/filer_lookup")
+
+
+def test_query_runs_on_its_own_url(web) -> None:
+    response = web.app.test_client().post(
+        "/query/filer_lookup",
+        data={"qkey": "filer_lookup", "filer_name": "", "_limit": "10"},
+    )
+
+    assert response.status_code == 200
+    assert response.request.path == "/query/filer_lookup"
+    assert b"Filer Lookup by Name" in response.data
+    assert b"Preview contains <b>0</b> rows" in response.data
+
+
+def test_legacy_run_redirects_post_to_query_url(web) -> None:
+    response = web.app.test_client().post(
+        "/run",
+        data={"qkey": "filer_lookup", "filer_name": "", "_limit": "10"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 307
+    assert response.location.endswith("/query/filer_lookup")
+
+
+def test_unknown_query_redirects_home(web) -> None:
+    response = web.app.test_client().get("/query/not-a-module", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.location.endswith("/")
+
+
+def test_logo_asset_is_served(web) -> None:
+    response = web.app.test_client().get("/static/save-oregon-schools-logo.png")
+
+    assert response.status_code == 200
+    assert response.mimetype == "image/png"

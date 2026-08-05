@@ -73,6 +73,8 @@ The initial working database was derived from Oregon Secretary of State campaign
 
 ## License
 
-Copyright © 2026 Save Oregon Schools.
+Copyright © 2026 Save Oregon Schools, LLC.
 
 CFOR is free software licensed under the [GNU Affero General Public License v3.0](LICENSE). If you run a modified version as a network service, the AGPL requires you to offer its corresponding source code to users of that service.
+
+The Save Oregon Schools name and logo are subject to the separate [trademark and branding notice](TRADEMARKS.md).

@@ -32,6 +32,9 @@ Issues = "https://github.com/SaveOregonSchools/CFOR/issues"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+cfor = ["static/*.png"]
+
 [tool.pytest.ini_options]
 addopts = "-q"
 testpaths = ["tests"]
