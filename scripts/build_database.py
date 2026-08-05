@@ -27,6 +27,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from cfor.investigation_schema import create_investigation_tables
+
 
 EXPECTED_HEADERS = [
     "TRAN_ID","ORIGINAL_ID","TRAN_DATE","TRAN_STATUS","FILER_ID","FILER",
@@ -948,6 +950,9 @@ def main():
 
         print("Creating indexes...")
         create_indexes(conn)
+
+        print("Creating investigation data...")
+        create_investigation_tables(conn)
 
         print("Running ANALYZE...")
         conn.execute("ANALYZE;")
