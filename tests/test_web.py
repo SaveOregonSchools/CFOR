@@ -3,6 +3,8 @@ import sqlite3
 
 import pytest
 
+from cfor.review_store import review_action_html
+
 
 @pytest.fixture()
 def web(monkeypatch, tmp_path):
@@ -12,6 +14,7 @@ def web(monkeypatch, tmp_path):
         conn.execute("INSERT INTO transactions VALUES ('2026-01-28')")
 
     monkeypatch.setenv("OR_CF_DB_PATH", str(db_path))
+    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "reviews.db"))
 
     import cfor.common
     import cfor.web
@@ -31,7 +34,7 @@ def test_home_lists_modules_and_data_details(web) -> None:
     assert b"About the data" in response.data
     assert b"Public Records Request" in response.data
     assert b"January 28, 2026" in response.data
-    assert response.data.count(b'class="module-button"') == 11
+    assert response.data.count(b'class="module-button"') == 15
     assert b'class="home-overview"' in response.data
     assert b'aria-label="Home"' not in response.data
     assert web.DEFAULT_PORT == 5180
@@ -103,3 +106,34 @@ def test_logo_asset_is_served(web) -> None:
 
     assert response.status_code == 200
     assert response.mimetype == "image/png"
+
+
+def test_review_route_saves_finding_and_redirects_to_ledger(web) -> None:
+    payload = {
+        "pattern_type": "Return flow",
+        "first_date": "2026-01-01",
+        "last_date": "2026-02-01",
+        "committee_ids": "1, 2",
+        "transaction_ids": "100, 101",
+        "explanation": "Committee A sent money to B and later received money back.",
+    }
+    finding_id, _ = review_action_html("investigation_patterns", payload)
+    import json
+
+    response = web.app.test_client().post(
+        "/reviews/save",
+        data={
+            "finding_id": finding_id,
+            "source_module": "investigation_patterns",
+            "finding_json": json.dumps(payload),
+            "investigation_name": "Example review",
+            "review_label": "follow_up",
+            "notes": "Check the original reports.",
+        },
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert response.request.path == "/query/saved_findings"
+    assert b"Finding saved" in response.data
+    assert b"Example review" in response.data
+    assert b"follow_up" in response.data

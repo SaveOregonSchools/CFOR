@@ -7,6 +7,7 @@ import re
 from typing import Iterable, List, Sequence, Tuple
 
 from cfor.common import connect_ro, html_escape, parse_id_list
+from cfor.review_store import review_action_html
 
 
 META = {
@@ -35,8 +36,12 @@ HEADERS = [
     "corroborated_edges",
     "transaction_ids",
     "explanation",
+    "penalty_context",
+    "finding_id",
+    "review_action",
 ]
 META["headers"] = HEADERS
+META["trusted_html_columns"] = ["review_action"]
 
 
 PATTERN_OPTIONS = [
@@ -149,6 +154,7 @@ def render_fields(form) -> str:
       transaction attestation or filing names and does not establish a shared treasurer,
       common control, or a violation. Scoring combines the pattern type, amount
       similarity, time proximity, shared filing-person clues, and corroborating reports.
+      Penalty notices are displayed only as context and never increase the score.
     </p>
     """
 
@@ -450,6 +456,36 @@ def _evidence_ids(
     return {row[0]: row[1] for row in rows}
 
 
+def _penalty_context(
+    conn: sqlite3.Connection,
+    committee_ids: Sequence[str],
+    cache: dict[tuple[str, ...], str],
+) -> str:
+    unique_ids = tuple(sorted({str(value) for value in committee_ids if value}))
+    if unique_ids in cache:
+        return cache[unique_ids]
+    placeholders = ",".join("?" for _ in unique_ids)
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT filer_id, COUNT(*), SUM(penalty_amount)
+            FROM campaign_finance_penalties
+            WHERE filer_id IN ({placeholders})
+            GROUP BY filer_id
+            ORDER BY filer_id
+            """,
+            unique_ids,
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    value = "; ".join(
+        f"Committee {row[0]}: {int(row[1])} notice(s), ${float(row[2] or 0):,.2f}"
+        for row in rows
+    )
+    cache[unique_ids] = value
+    return value
+
+
 def _score(row: sqlite3.Row, shared_person: bool, max_days: int) -> int:
     base = {
         "Return flow": 40,
@@ -498,6 +534,7 @@ def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options:
     ]
     evidence = _evidence_ids(conn, all_edge_ids)
     people_cache: dict[tuple[str, ...], str] = {}
+    penalty_cache: dict[tuple[str, ...], str] = {}
     formatted = []
 
     for row in raw_rows:
@@ -520,6 +557,20 @@ def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options:
                 if transaction_id and transaction_id not in transaction_ids:
                     transaction_ids.append(transaction_id)
 
+        explanation = _explanation(row)
+        transaction_id_text = ", ".join(transaction_ids)
+        penalty_context = _penalty_context(conn, committee_ids, penalty_cache)
+        payload = {
+            "pattern_type": row["pattern_type"],
+            "first_date": row["first_date"],
+            "last_date": row["last_date"],
+            "committee_ids": ", ".join(str(value) for value in committee_ids),
+            "transaction_ids": transaction_id_text,
+            "explanation": explanation,
+        }
+        finding_id, review_action = review_action_html(
+            META["key"], payload
+        )
         formatted.append(
             (
                 _score(row, bool(shared_people), options["max_days"]),
@@ -536,8 +587,11 @@ def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options:
                 f"{row['amount_similarity']:.1f}",
                 shared_people,
                 row["corroborated_edges"],
-                ", ".join(transaction_ids),
-                _explanation(row),
+                transaction_id_text,
+                explanation,
+                penalty_context,
+                finding_id,
+                review_action,
             )
         )
 
@@ -569,4 +623,8 @@ def run(form):
 
 
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return [row[:-1] for row in _query(form)]
+
+
+def export_headers(form):
+    return HEADERS[:-1]

@@ -84,6 +84,13 @@ def load_app_metadata():
         "date": "January 28, 2026",
         "earliest_transaction": "",
         "latest_transaction": "",
+        "penalty_notice_count": 0,
+        "penalty_coverage_start": "",
+        "penalty_coverage_end": "",
+        "penalty_source_url": (
+            "https://data.oregon.gov/Administrative/"
+            "Campaign-Finance-Penalty-Notices/fku5-vh2b"
+        ),
     }
     conn = None
 
@@ -98,6 +105,16 @@ def load_app_metadata():
         if row:
             metadata["earliest_transaction"] = row[0] or ""
             metadata["latest_transaction"] = row[1] or ""
+        penalty_row = conn.execute(
+            """
+            SELECT COUNT(*), MIN(final_order_date), MAX(final_order_date)
+            FROM campaign_finance_penalties
+            """
+        ).fetchone()
+        if penalty_row:
+            metadata["penalty_notice_count"] = int(penalty_row[0] or 0)
+            metadata["penalty_coverage_start"] = penalty_row[1] or ""
+            metadata["penalty_coverage_end"] = penalty_row[2] or ""
     except Exception:
         pass
     finally:
@@ -273,6 +290,20 @@ BASE_CSS = """
     white-space: pre-wrap;
     margin: 10px 0;
   }
+  .success {
+    background: #eaf7ed;
+    border: 1px solid #9ccca8;
+    padding: 8px;
+    border-radius: 6px;
+  }
+  .review-form {
+    display: grid;
+    gap: 5px;
+    min-width: 210px;
+  }
+  .review-form label { display: grid; gap: 2px; color: var(--muted); }
+  .review-form input, .review-form select { width: 100%; }
+  .review-form button { min-height: 30px; padding: 4px 8px; }
   .hint { color: var(--muted); font-size: 90%; margin-top: 4px; }
   .running-msg {
     display: none;
@@ -358,6 +389,11 @@ HOME_HTML = LAYOUT_START + """
       <div><span class="data-label">Obtained via:</span> <b>{{ app_metadata.obtained_via }}</b></div>
       <div><span class="data-label">Data received:</span> <b>{{ app_metadata.date }}</b></div>
       <div><span class="data-label">Transaction coverage:</span> <b>{{ app_metadata.earliest_transaction }} through {{ app_metadata.latest_transaction }}</b></div>
+      {% if app_metadata.penalty_notice_count %}
+        <div><span class="data-label">Penalty notices:</span> <b>{{ "{:,}".format(app_metadata.penalty_notice_count) }} final-order cases</b></div>
+        <div><span class="data-label">Penalty final orders:</span> <b>{{ app_metadata.penalty_coverage_start }} through {{ app_metadata.penalty_coverage_end }}</b></div>
+        <div><span class="data-label">Penalty source:</span> <b><a href="{{ app_metadata.penalty_source_url }}">Oregon Open Data</a></b></div>
+      {% endif %}
     </div>
   </section>
 </div>
@@ -422,7 +458,10 @@ QUERY_HTML = LAYOUT_START + """
       <thead><tr>{% for h in headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
       <tbody>
         {% for row in rows %}
-          <tr>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>
+          <tr>{% for value in row %}
+            {% set column_name = headers[loop.index0] %}
+            <td>{% if column_name in trusted_html_columns %}{{ value | safe }}{% else %}{{ value }}{% endif %}</td>
+          {% endfor %}</tr>
         {% endfor %}
       </tbody>
     </table>
@@ -508,14 +547,16 @@ def _render_query(qkey, form=None, headers=None, rows=None, error=None):
             headers=headers,
             rows=rows,
             error=error,
+            trusted_html_columns=set(
+                REGISTRY[qkey].META.get("trusted_html_columns", [])
+            ),
             len=len,
             show_home_icon=True,
         ),
     )
 
 
-def _run_query(qkey):
-    form = request.form.to_dict(flat=True)
+def _execute_query(qkey, form):
     error = None
     headers, rows = None, None
 
@@ -540,6 +581,10 @@ def _run_query(qkey):
     return _render_query(qkey, form=form, headers=headers, rows=rows, error=error)
 
 
+def _run_query(qkey):
+    return _execute_query(qkey, request.form.to_dict(flat=True))
+
+
 @app.route("/", methods=["GET"])
 def home():
     return _render_home()
@@ -552,7 +597,30 @@ def query_page(qkey):
         return redirect(url_for("home"))
     if request.method == "POST":
         return _run_query(qkey)
+    if REGISTRY[qkey].META.get("run_on_get"):
+        return _execute_query(qkey, request.args.to_dict(flat=True))
     return _render_query(qkey, form={}, headers=None, rows=None, error=None)
+
+
+@app.route("/reviews/save", methods=["POST"])
+def save_review():
+    from cfor.review_store import save_finding_review
+
+    source_module = (request.form.get("source_module") or "").strip()
+    if source_module not in {"investigation_patterns", "committee_activity_patterns"}:
+        return "Unknown review source module.", 400
+    try:
+        save_finding_review(
+            finding_id=(request.form.get("finding_id") or "").strip(),
+            source_module=source_module,
+            finding_json=request.form.get("finding_json") or "{}",
+            investigation_name=request.form.get("investigation_name") or "Unfiled",
+            review_label=request.form.get("review_label") or "unreviewed",
+            notes=request.form.get("notes") or "",
+        )
+    except (ValueError, TypeError) as exc:
+        return f"Could not save review: {exc}", 400
+    return redirect(url_for("query_page", qkey="saved_findings", saved="1"))
 
 
 @app.route("/refresh", methods=["POST"])
@@ -600,7 +668,11 @@ def export():
         return "Unknown query key.", 400
 
     def generate():
-        if (
+        module = REGISTRY[qkey]
+        if hasattr(module, "export_headers"):
+            headers = module.export_headers(form)
+            rows = module.export_rows(form)
+        elif (
             LAST_RESULT.get("qkey") == qkey
             and LAST_RESULT.get("form") == form
             and LAST_RESULT.get("headers")
@@ -609,8 +681,8 @@ def export():
             headers = LAST_RESULT["headers"]
             rows = LAST_RESULT["rows"]
         else:
-            headers = getattr(REGISTRY[qkey], "HEADERS", REGISTRY[qkey].META.get("headers"))
-            rows = REGISTRY[qkey].export_rows(form)
+            headers = getattr(module, "HEADERS", module.META.get("headers"))
+            rows = module.export_rows(form)
 
         buffer = io.StringIO(newline="")
         writer = csv.writer(buffer, lineterminator="\r\n")

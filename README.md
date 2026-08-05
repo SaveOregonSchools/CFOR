@@ -1,6 +1,6 @@
 # CFOR
 
-CFOR (Campaign Finance for Oregon, pronounced “see-fore”) is a local web application for searching and analyzing Oregon campaign finance transactions. It provides focused queries for transactions, filers, contributors and payees, addresses, committee transfers, amended transactions, money-flow summaries, and explainable investigation patterns.
+CFOR (Campaign Finance for Oregon, pronounced “see-fore”) is a local web application for searching and analyzing Oregon campaign finance data. It provides focused queries for transactions, filers, contributors and payees, addresses, committee transfers, amended transactions, Oregon penalty notices, explainable investigation patterns, saved investigator reviews, and optional natural-language database questions through a local Ollama model.
 
 The application reads a local SQLite database in read-only mode. Campaign finance data and generated exports are intentionally not stored in this repository.
 
@@ -31,7 +31,7 @@ $env:OR_CF_DB_PATH = "C:\Projects\CFDB\DB\oregon_cf.db"
 The environment variable takes precedence over the default project-local path.
 
 For an existing CFOR database, build the derived committee-money ledger used by
-the Investigation Patterns module:
+the investigation modules:
 
 ```powershell
 .venv\Scripts\python scripts\build_investigation_data.py --db data\oregon_cf.db
@@ -39,6 +39,18 @@ the Investigation Patterns module:
 
 This is an additive, repeatable upgrade: source transaction rows are not changed.
 New databases created by `scripts/build_database.py` include this step automatically.
+
+### Import Oregon penalty notices
+
+Download the CSV export from Oregon's [Campaign Finance Penalty Notices dataset](https://data.oregon.gov/Administrative/Campaign-Finance-Penalty-Notices/fku5-vh2b) and place it in `data/incoming` with a name such as `Campaign_Finance_Penalty_Notices_20260805.csv`. Import the newest matching file with:
+
+```powershell
+.venv\Scripts\python scripts\import_penalty_notices.py
+```
+
+Pass `--input` to select a different file. The importer validates the nine-column Oregon schema, rejects duplicate case numbers, and replaces the rebuildable `campaign_finance_penalties` table. The source CSV and generated database remain excluded from Git.
+
+Penalty notices are enforcement context, not CFOR findings. Oregon's dataset begins with January 2023 cases and is updated monthly after final orders. Always read the case status: cases may be paid, waived, under the assessment threshold, closed with no violation, assessed, or referred to collections.
 
 ## Run
 
@@ -54,6 +66,22 @@ $env:CFOR_PORT = "5181"
 ```
 
 CFOR binds only to `127.0.0.1` by default. Set `CFOR_HOST` deliberately if the application needs to be reachable from another computer.
+
+## Optional local Ollama search
+
+Copy `.env.example` to the ignored `.env` file and configure your local Ollama `/api/chat` endpoint(s) and model:
+
+```text
+OLLAMA_ENDPOINTS=http://localhost:11434/api/chat
+OLLAMA_MODEL=qwen3.5:9b
+OLLAMA_TIMEOUT=180
+```
+
+Separate fallback endpoints with commas. The **Ask the Campaign Finance Database** module sends only its schema guide and your question to those endpoints; database rows and results remain local. Generated SQL is shown in the results and must pass CFOR's conservative validator: one `SELECT`/`WITH` statement, approved tables and qualified columns, a numeric limit of 500 or fewer, no write/admin keywords, read-only SQLite access, and a 30-second execution cutoff. You can also paste SQL into manual validation mode without contacting Ollama.
+
+## Saved investigation reviews
+
+Pattern-result rows include a local save/review control. A saved lead records a stable finding ID, investigation name, human review label, notes, committee IDs, transaction IDs, dates, and explanation in `data/cfor_reviews.db`. This sidecar database is ignored by Git and can be relocated with `CFOR_REVIEWS_DB_PATH`.
 
 ## Build a database
 
@@ -79,15 +107,20 @@ The query modules live in `src/cfor/queries`. Each module supplies metadata, for
 
 ### Investigation Patterns
 
-The Investigation Patterns module currently detects return flows, two-step
-committee paths, and three-committee cycles. It ranks patterns using transparent
-features such as timing, amount similarity, corroborating reports, and shared
-transaction-filing names. Results are research leads for human review; they do
-not establish common control, improper conduct, or a violation of law.
+The Investigation Patterns module detects return flows, two-step committee
+paths, and three-committee cycles. The Committee Activity Patterns module adds
+rapid outbound hub/spoke dispersal, repeated-amount bursts to multiple
+committees, and year-over-year transfer activity shifts. They rank patterns
+using transparent features such as timing, amount similarity, counterparties,
+corroborating reports, and shared transaction-filing names.
+
+Results are research leads for human review; they do not establish common
+control, improper conduct, or a violation of law. Historical penalty totals are
+shown only as context and do not increase a pattern's interest score.
 
 ## Data and attribution
 
-The initial working database was derived from Oregon Secretary of State campaign finance data obtained through a public records request dated January 28, 2026. Users are responsible for obtaining, validating, and updating their own source data. CFOR is not affiliated with or endorsed by the Oregon Secretary of State.
+The initial working transaction database was derived from Oregon Secretary of State campaign finance data obtained through a public records request dated January 28, 2026. The optional penalty table comes from Oregon's public Campaign Finance Penalty Notices dataset. Users are responsible for obtaining, validating, and updating their own source data. CFOR is not affiliated with or endorsed by the Oregon Secretary of State.
 
 ## License
 

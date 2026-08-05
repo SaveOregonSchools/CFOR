@@ -1,0 +1,514 @@
+"""Guarded natural-language-to-SQL search using a local Ollama server."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Iterable, List, Tuple
+
+from cfor.common import PROJECT_ROOT, connect_ro, html_escape
+
+
+def _load_local_env() -> None:
+    path = PROJECT_ROOT / ".env"
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip())
+
+
+_load_local_env()
+
+META = {
+    "key": "ask_database",
+    "name": "Ask the Campaign Finance Database",
+    "description": (
+        "Ask a plain-English question, inspect the generated SQL, and run a "
+        "strictly validated read-only preview through your local Ollama model."
+    ),
+}
+
+HEADERS = ["question", "status", "generated_sql"]
+META["headers"] = HEADERS
+
+OLLAMA_ENDPOINTS = [
+    value.strip()
+    for value in os.getenv(
+        "OLLAMA_ENDPOINTS", "http://localhost:11434/api/chat"
+    ).split(",")
+    if value.strip()
+]
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "").strip()
+
+
+def _timeout_setting() -> int:
+    try:
+        value = int(os.getenv("OLLAMA_TIMEOUT", "180"))
+    except ValueError:
+        value = 180
+    return max(10, min(value, 600))
+
+
+OLLAMA_TIMEOUT = _timeout_setting()
+
+APPROVED_COLUMNS = {
+    "transactions": {
+        "source_line_number", "tran_id", "original_id", "tran_status",
+        "tran_date_iso", "filed_date_iso", "due_date_iso", "attest_date_iso",
+        "filer_id", "filer", "filer_norm", "contributor_payee",
+        "contributor_payee_committee_id", "contributor_payee_norm",
+        "contributor_payee_name_norm", "book_type", "subtype",
+        "transaction_direction", "is_committee_transaction",
+        "is_misc_transaction", "amount_num", "aggregate_amount_num",
+        "attest_by_name", "filed_by_name", "review_by_name", "purpose_codes",
+        "purp_desc", "purpose_desc_norm", "occptn_txt", "occupation_norm",
+        "emp_name", "emp_name_norm", "addr_line1", "addr_line2", "city",
+        "state", "zip", "zip5", "county", "is_oregon", "is_out_of_state",
+        "address_full_norm",
+    },
+    "filers": {
+        "filer_id", "filer", "filer_norm", "transaction_count",
+        "first_tran_date", "last_tran_date", "total_money_in", "total_money_out",
+    },
+    "entities": {
+        "entity_name_norm", "entity_text_norm", "contributor_payee", "book_type",
+        "emp_name", "emp_name_norm", "occupation", "occupation_norm",
+        "address_full_norm", "city_norm", "state_norm", "zip5",
+        "transaction_count", "first_tran_date", "last_tran_date", "total_amount",
+    },
+    "committee_money_edges": {
+        "edge_id", "transaction_id", "original_id", "transaction_status",
+        "transaction_date", "filed_date", "source_committee_id",
+        "source_committee_name", "target_committee_id", "target_committee_name",
+        "amount", "subtype", "reporter_committee_id", "reporter_committee_name",
+        "reporter_role", "attested_by_name", "filed_by_name", "source_line_number",
+    },
+    "v_committee_money_edges": {
+        "edge_id", "transaction_id", "original_id", "transaction_status",
+        "transaction_date", "filed_date", "source_committee_id",
+        "source_committee_name", "target_committee_id", "target_committee_name",
+        "amount", "subtype", "reporter_committee_id", "reporter_committee_name",
+        "reporter_role", "attested_by_name", "filed_by_name", "source_line_number",
+        "corroborated_by_other_committee",
+    },
+    "committee_filing_people": {
+        "committee_id", "committee_name", "person_name", "person_name_norm",
+        "relationship_type", "first_transaction_date", "last_transaction_date",
+        "filing_record_count",
+    },
+    "campaign_finance_penalties": {
+        "case_number", "filer_name", "filer_id", "violation", "penalty_amount",
+        "status", "final_order_date", "violation_month", "violation_year",
+        "source_filename", "imported_at",
+    },
+    "purpose_codes": {"tran_id", "purpose_code", "purpose_code_norm"},
+}
+APPROVED_TABLES = set(APPROVED_COLUMNS)
+
+FORBIDDEN_KEYWORDS = {
+    "insert", "update", "delete", "drop", "alter", "create", "attach",
+    "detach", "pragma", "vacuum", "replace", "truncate", "reindex", "begin",
+    "commit", "rollback", "savepoint", "release", "analyze",
+}
+FORBIDDEN_FUNCTIONS = {
+    "load_extension", "readfile", "writefile", "fts3_tokenizer", "randomblob",
+    "zeroblob",
+}
+
+_LAST_KEY = None
+_LAST_HEADERS = None
+_LAST_ROWS = None
+
+
+def render_fields(form) -> str:
+    f = form or {}
+    mode = f.get("sql_mode", "generate")
+    model = (f.get("model") or OLLAMA_MODEL).strip()
+    generate_only = f.get("generate_only") in {True, "true", "on", "1"}
+    return f"""
+    <div class="row" style="display:flex; gap:20px; align-items:center; flex-wrap:wrap;">
+      <label><input type="radio" name="sql_mode" value="generate" {'checked' if mode != 'manual' else ''}> <b>Ask a question / generate SQL</b></label>
+      <label><input type="radio" name="sql_mode" value="manual" {'checked' if mode == 'manual' else ''}> <b>Validate existing SQL</b></label>
+    </div>
+    <div class="row">
+      <label for="question"><b>Campaign-finance question</b></label><br>
+      <textarea id="question" name="question" rows="5" placeholder="Example: Which committees sent the same amount to at least five other committees during 2025?">{html_escape(f.get('question', ''))}</textarea>
+    </div>
+    <div class="row">
+      <label for="manual_sql"><b>Existing SQLite SELECT/WITH query</b></label><br>
+      <textarea id="manual_sql" name="manual_sql" rows="8" placeholder="Used only in Validate existing SQL mode; include LIMIT 500 or fewer.">{html_escape(f.get('manual_sql', ''))}</textarea>
+    </div>
+    <div class="row" style="display:flex; gap:16px; flex-wrap:wrap; align-items:end;">
+      <label>Ollama model<br><input name="model" value="{html_escape(model)}" style="width:220px;"></label>
+      <label><input type="checkbox" name="generate_only" {'checked' if generate_only else ''}> Generate SQL only; do not run it</label>
+    </div>
+    <p class="hint">
+      Only the schema guide and your question are sent to your configured local
+      Ollama server. Query results stay local. CFOR accepts only one SELECT/WITH
+      statement using approved tables, requires LIMIT 500 or fewer, opens SQLite
+      read-only, and interrupts long-running execution.
+    </p>
+    """
+
+
+def _schema_guide() -> str:
+    return (
+        Path(__file__).resolve().parents[1] / "ai" / "cfor_ai_schema.md"
+    ).read_text(encoding="utf-8")
+
+
+def _clean_sql(text: str) -> str:
+    value = (text or "").strip()
+    if value.startswith("```"):
+        lines = value.splitlines()
+        if lines and lines[0].strip().startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        value = "\n".join(lines).strip()
+    if value.lower().startswith("sql\n"):
+        value = value[4:].strip()
+    return value
+
+
+def _strip_comments(sql: str) -> str:
+    value = re.sub(r"--.*?$", "", sql, flags=re.MULTILINE)
+    return re.sub(r"/\*.*?\*/", "", value, flags=re.DOTALL).strip()
+
+
+def _strip_strings(sql: str) -> str:
+    return re.sub(r"'(?:''|[^'])*'", "''", sql)
+
+
+def _cte_names(sql: str) -> set[str]:
+    if not sql.lstrip().lower().startswith("with"):
+        return set()
+    return {
+        match.lower()
+        for match in re.findall(
+            r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s+AS\s*\(", sql, re.IGNORECASE
+        )
+    }
+
+
+def _table_refs(sql: str) -> list[tuple[str, str]]:
+    pattern = re.compile(
+        r"\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*)"
+        r"(?:\s+(?:AS\s+)?([a-zA-Z_][a-zA-Z0-9_]*))?",
+        re.IGNORECASE,
+    )
+    reserved = {
+        "on", "where", "join", "left", "right", "inner", "outer", "cross",
+        "group", "order", "limit", "union", "having", "window",
+    }
+    refs = []
+    for table, alias in pattern.findall(_strip_strings(sql)):
+        table_name = table.lower()
+        alias_name = (alias or table).lower()
+        if alias_name in reserved:
+            alias_name = table_name
+        refs.append((table_name, alias_name))
+    return refs
+
+
+def _validate_sql(sql: str) -> Tuple[bool, str]:
+    if not sql or not sql.strip():
+        return False, "No SQL was provided."
+    cleaned = _strip_comments(sql)
+    lowered = cleaned.lower().strip()
+    without_trailing = lowered[:-1].strip() if lowered.endswith(";") else lowered
+    if ";" in without_trailing:
+        return False, "Multiple SQL statements are not allowed."
+    if not (lowered.startswith("select") or lowered.startswith("with")):
+        return False, "Only SELECT or WITH queries are allowed."
+
+    code_only = _strip_strings(lowered)
+    tokens = set(re.findall(r"\b[a-z_]+\b", code_only))
+    forbidden = sorted(tokens & FORBIDDEN_KEYWORDS)
+    if forbidden:
+        return False, f"Forbidden SQL keyword found: {', '.join(forbidden)}"
+    bad_functions = sorted(
+        name for name in FORBIDDEN_FUNCTIONS
+        if re.search(rf"\b{re.escape(name)}\s*\(", code_only)
+    )
+    if bad_functions:
+        return False, f"Forbidden SQLite function found: {', '.join(bad_functions)}"
+
+    limit_matches = re.findall(r"\bLIMIT\s+(\d+)\b", code_only, re.IGNORECASE)
+    if not limit_matches:
+        return False, "SQL must include a numeric LIMIT of 500 or fewer."
+    if any(not 1 <= int(value) <= 500 for value in limit_matches):
+        return False, "Every numeric LIMIT must be between 1 and 500."
+
+    ctes = _cte_names(cleaned)
+    refs = _table_refs(cleaned)
+    unknown = sorted({table for table, _ in refs if table not in APPROVED_TABLES and table not in ctes})
+    if unknown:
+        return False, "SQL references non-approved table/view(s): " + ", ".join(unknown)
+    if not any(table in APPROVED_TABLES for table, _ in refs):
+        return False, "No approved table or view reference was found."
+
+    alias_to_table: dict[str, str | None] = {}
+    for table, alias in refs:
+        if table in APPROVED_TABLES:
+            alias_to_table[alias] = table
+            alias_to_table[table] = table
+        elif table in ctes:
+            alias_to_table[alias] = None
+            alias_to_table[table] = None
+    problems = []
+    for alias, column in re.findall(
+        r"\b([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)\b",
+        _strip_strings(cleaned),
+    ):
+        table = alias_to_table.get(alias.lower(), "unknown_alias")
+        if table in {None, "unknown_alias"}:
+            continue
+        if column.lower() not in APPROVED_COLUMNS[table]:
+            problems.append(f"{alias}.{column} is not approved for {table}")
+    if problems:
+        return False, "Unknown or non-approved column reference(s): " + "; ".join(sorted(set(problems)))
+    return True, "SQL passed validation."
+
+
+def _extract_content(data: dict) -> str:
+    message = data.get("message") if isinstance(data, dict) else None
+    if isinstance(message, dict) and message.get("content"):
+        return str(message["content"]).strip()
+    for key in ("response", "content", "text"):
+        if isinstance(data, dict) and data.get(key):
+            return str(data[key]).strip()
+    return ""
+
+
+def _call_messages(messages: list[dict], model: str) -> Tuple[str, str]:
+    payload = json.dumps(
+        {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "keep_alive": "30m",
+            "options": {
+                "temperature": 0.1,
+                "top_p": 0.9,
+                "num_ctx": 8192,
+                "num_predict": 1200,
+            },
+        }
+    ).encode("utf-8")
+    errors = []
+    for endpoint in OLLAMA_ENDPOINTS:
+        request = urllib.request.Request(
+            endpoint,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=OLLAMA_TIMEOUT) as response:
+                data = json.loads(response.read().decode("utf-8", errors="replace"))
+            content = _extract_content(data)
+            if content:
+                return "ok", _clean_sql(content)
+            errors.append(f"{endpoint}: empty model response")
+        except urllib.error.URLError as exc:
+            errors.append(f"{endpoint}: {exc}")
+        except TimeoutError as exc:
+            errors.append(f"{endpoint}: timeout: {exc}")
+        except Exception as exc:
+            errors.append(f"{endpoint}: {type(exc).__name__}: {exc}")
+    return "error", "Could not get a usable response from Ollama.\n" + "\n".join(errors)
+
+
+def _generate(question: str, model: str) -> Tuple[str, str]:
+    system = f"""
+You are an expert SQLite SQL generator for an Oregon campaign-finance research database.
+Convert the user's question into exactly one SQLite SELECT or WITH query.
+Return SQL only: no explanation, markdown, or backticks.
+Use only the schema guide. Always include a numeric LIMIT of 500 or fewer.
+Prefer v_committee_money_edges for committee-to-committee movement so matching reports are not double-counted.
+Do not imply that an unusual pattern or penalty record proves wrongdoing.
+
+SCHEMA GUIDE:
+{_schema_guide()}
+    """.strip()
+    return _call_messages(
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": f"Question:\n{question}\n\nReturn SQL only."},
+        ],
+        model,
+    )
+
+
+def _repair(question: str, sql: str, error: str, model: str) -> Tuple[str, str]:
+    system = f"""
+Repair one SQLite query for the CFOR database. Return SQL only, with no markdown
+or explanation. It must be a single SELECT/WITH statement using only the schema
+guide and must include LIMIT 500 or fewer.
+
+SCHEMA GUIDE:
+{_schema_guide()}
+    """.strip()
+    user = f"""Original question:
+{question}
+
+SQL to repair:
+{sql}
+
+Validator or SQLite error:
+{error}
+
+Return only the complete repaired SQL.
+    """.strip()
+    return _call_messages(
+        [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        model,
+    )
+
+
+def _run_sql(sql: str) -> Tuple[List[str], List[Tuple]]:
+    conn = connect_ro()
+    started = time.monotonic()
+    write_action_names = (
+        "SQLITE_INSERT", "SQLITE_UPDATE", "SQLITE_DELETE", "SQLITE_CREATE_INDEX",
+        "SQLITE_CREATE_TABLE", "SQLITE_CREATE_TEMP_INDEX",
+        "SQLITE_CREATE_TEMP_TABLE", "SQLITE_CREATE_TEMP_TRIGGER",
+        "SQLITE_CREATE_TEMP_VIEW", "SQLITE_CREATE_TRIGGER", "SQLITE_CREATE_VIEW",
+        "SQLITE_DROP_INDEX", "SQLITE_DROP_TABLE", "SQLITE_DROP_TEMP_INDEX",
+        "SQLITE_DROP_TEMP_TABLE", "SQLITE_DROP_TEMP_TRIGGER",
+        "SQLITE_DROP_TEMP_VIEW", "SQLITE_DROP_TRIGGER", "SQLITE_DROP_VIEW",
+        "SQLITE_ALTER_TABLE", "SQLITE_REINDEX", "SQLITE_ANALYZE",
+        "SQLITE_ATTACH", "SQLITE_DETACH",
+    )
+    write_actions = {
+        getattr(sqlite3, name)
+        for name in write_action_names
+        if hasattr(sqlite3, name)
+    }
+
+    def authorize(action, arg1, arg2, database_name, trigger_name):
+        if action in write_actions or action == sqlite3.SQLITE_PRAGMA:
+            return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_READ:
+            table = (arg1 or "").lower()
+            if table not in APPROVED_TABLES:
+                return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    conn.set_progress_handler(
+        lambda: 1 if time.monotonic() - started > 30 else 0,
+        10_000,
+    )
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        conn.set_authorizer(authorize)
+        cursor = conn.execute(sql)
+        headers = [item[0] for item in cursor.description] if cursor.description else []
+        return headers, cursor.fetchall()
+    finally:
+        conn.close()
+
+
+def _result_rows(sql: str, status: str, headers: List[str], rows: List[Tuple]):
+    output_headers = ["generated_sql", "sql_status", *headers]
+    if not rows:
+        return output_headers, [(sql, status, *["" for _ in headers])]
+    return output_headers, [
+        (sql if index == 0 else "", status if index == 0 else "", *row)
+        for index, row in enumerate(rows)
+    ]
+
+
+def _validated_run(question: str, sql: str, model: str, allow_repair: bool):
+    valid, message = _validate_sql(sql)
+    repaired = False
+    if not valid and allow_repair:
+        repair_status, replacement = _repair(question, sql, message, model)
+        if repair_status == "ok":
+            valid, message = _validate_sql(replacement)
+            if valid:
+                sql, repaired = replacement, True
+    if not valid:
+        return HEADERS, [(question, "validation_error", f"{message}\n\nSQL:\n{sql}")]
+    try:
+        headers, rows = _run_sql(sql)
+    except Exception as exc:
+        first_error = f"{type(exc).__name__}: {exc}"
+        if not allow_repair:
+            return HEADERS, [(question, "sql_error", f"{first_error}\n\nSQL:\n{sql}")]
+        repair_status, replacement = _repair(question, sql, first_error, model)
+        valid2, message2 = _validate_sql(replacement) if repair_status == "ok" else (False, replacement)
+        if not valid2:
+            return HEADERS, [(question, "sql_error_repair_failed", f"{first_error}\n\n{message2}\n\nSQL:\n{sql}")]
+        try:
+            headers, rows = _run_sql(replacement)
+            sql, repaired = replacement, True
+        except Exception as second:
+            return HEADERS, [(question, "sql_error_after_repair", f"{type(second).__name__}: {second}\n\nSQL:\n{replacement}")]
+    return _result_rows(sql, "validated_repaired" if repaired else "validated", headers, rows)
+
+
+def _cache_key(form) -> tuple:
+    f = form or {}
+    return (
+        f.get("sql_mode", "generate"),
+        (f.get("question") or "").strip(),
+        (f.get("manual_sql") or "").strip(),
+        (f.get("model") or OLLAMA_MODEL).strip(),
+        f.get("generate_only") in {True, "true", "on", "1"},
+    )
+
+
+def run(form):
+    global _LAST_KEY, _LAST_HEADERS, _LAST_ROWS
+    key = _cache_key(form)
+    if key == _LAST_KEY and _LAST_HEADERS is not None and _LAST_ROWS is not None:
+        return _LAST_HEADERS, _LAST_ROWS
+
+    f = form or {}
+    mode = f.get("sql_mode", "generate")
+    question = (f.get("question") or "").strip()
+    manual_sql = (f.get("manual_sql") or "").strip()
+    model = (f.get("model") or OLLAMA_MODEL).strip()
+    generate_only = f.get("generate_only") in {True, "true", "on", "1"}
+
+    if mode == "manual":
+        headers, rows = _validated_run("Manual SQL", manual_sql, model, False)
+    elif not question:
+        headers, rows = HEADERS, [("", "error", "Please enter a question.")]
+    elif not model:
+        headers, rows = HEADERS, [(question, "error", "Set OLLAMA_MODEL or enter a model name.")]
+    else:
+        status, sql = _generate(question, model)
+        if status != "ok" or generate_only:
+            headers, rows = HEADERS, [(question, status, sql)]
+        else:
+            headers, rows = _validated_run(question, sql, model, True)
+
+    _LAST_KEY, _LAST_HEADERS, _LAST_ROWS = key, headers, rows
+    return headers, rows
+
+
+def export_headers(form):
+    headers, _ = run(form)
+    if headers[:2] == ["generated_sql", "sql_status"]:
+        return headers[2:]
+    return headers
+
+
+def export_rows(form) -> Iterable[Tuple]:
+    headers, rows = run(form)
+    if headers[:2] == ["generated_sql", "sql_status"]:
+        return [tuple(row[2:]) for row in rows]
+    return rows
