@@ -32,6 +32,8 @@ def test_home_lists_modules_and_data_details(web) -> None:
     assert b"Public Records Request" in response.data
     assert b"January 28, 2026" in response.data
     assert response.data.count(b'class="module-button"') == 10
+    assert b'class="home-overview"' in response.data
+    assert b'aria-label="Home"' not in response.data
     assert web.DEFAULT_PORT == 5180
 
 
@@ -48,6 +50,11 @@ def test_query_page_has_branding_footer_and_no_data_details(web) -> None:
     assert b"Trademark notice" in response.data
     assert b"About the data" not in response.data
     assert b'action="/query/transactions_search"' in response.data
+    assert b"Refresh Queries" not in response.data
+
+    html = response.get_data(as_text=True)
+    assert html.index('class="home-link"') < html.index("<h1>")
+    assert html.index("<h1>") < html.index('class="brand-link"')
 
 
 def test_select_redirects_to_bookmarkable_query_url(web) -> None:

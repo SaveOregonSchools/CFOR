@@ -139,12 +139,11 @@ BASE_CSS = """
     padding-bottom: 14px;
     border-bottom: 1px solid var(--border);
   }
-  .title-wrap { min-width: 0; }
-  .header-actions {
+  .title-wrap {
     display: flex;
     align-items: center;
-    gap: 14px;
-    flex: 0 0 auto;
+    gap: 10px;
+    min-width: 0;
   }
   h1 { margin: 0; font-size: 26px; line-height: 1.15; }
   h2 { margin-top: 24px; }
@@ -172,18 +171,25 @@ BASE_CSS = """
     font-size: 13px;
     text-align: center;
   }
+  .home-overview {
+    display: grid;
+    grid-template-columns: minmax(260px, 1fr) minmax(500px, 2fr);
+    gap: 24px;
+    align-items: start;
+    max-width: 1100px;
+    margin-top: 24px;
+  }
   .home-title-row {
     display: flex;
     align-items: baseline;
     gap: 14px;
     flex-wrap: wrap;
-    margin-top: 24px;
+    margin: 0;
   }
   .home-title-row h2 { margin: 0; }
   .home-title-row .note { margin: 0; }
   .data-card {
-    max-width: 900px;
-    margin-top: 18px;
+    margin: 0;
     padding: 14px 16px;
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -279,10 +285,12 @@ BASE_CSS = """
   }
   body.is-running .running-msg { display: block; }
   body.is-running button { opacity: 0.6; cursor: not-allowed; }
+  @media (max-width: 900px) {
+    .home-overview { grid-template-columns: 1fr; gap: 16px; }
+  }
   @media (max-width: 700px) {
     body { padding: 14px 14px 0; }
     .site-header { align-items: flex-start; }
-    .header-actions { gap: 8px; }
     .brand-logo { width: 88px; }
     h1 { font-size: 22px; }
     .home-title-row { gap: 6px 12px; }
@@ -309,14 +317,14 @@ LAYOUT_START = """
 <body>
 <header class="site-header">
   <div class="title-wrap">
+    {% if show_home_icon %}
+      <a class="home-link" href="{{ url_for('home') }}" aria-label="Home" title="Home">{{ home_icon | safe }}</a>
+    {% endif %}
     <h1>Oregon Campaign Finance &mdash; Query Console</h1>
   </div>
-  <div class="header-actions">
-    <a class="home-link" href="{{ url_for('home') }}" aria-label="Home" title="Home">{{ home_icon | safe }}</a>
-    <a class="brand-link" href="{{ organization_url }}" aria-label="Save Oregon Schools website">
-      <img class="brand-logo" src="{{ url_for('static', filename='save-oregon-schools-logo.png') }}" alt="Save Oregon Schools">
-    </a>
-  </div>
+  <a class="brand-link" href="{{ organization_url }}" aria-label="Save Oregon Schools website">
+    <img class="brand-logo" src="{{ url_for('static', filename='save-oregon-schools-logo.png') }}" alt="Save Oregon Schools">
+  </a>
 </header>
 <main>
 """
@@ -337,20 +345,22 @@ LAYOUT_END = """
 """
 
 HOME_HTML = LAYOUT_START + """
-<div class="home-title-row">
-  <h2>Home</h2>
-  <p class="note">Select a query module from the list below</p>
-</div>
-
-<section class="data-card" aria-labelledby="data-details-heading">
-  <h3 id="data-details-heading">About the data</h3>
-  <div class="data-details">
-    <div><span class="data-label">Source data:</span> <b>{{ app_metadata.source_data }}</b></div>
-    <div><span class="data-label">Obtained via:</span> <b>{{ app_metadata.obtained_via }}</b></div>
-    <div><span class="data-label">Data received:</span> <b>{{ app_metadata.date }}</b></div>
-    <div><span class="data-label">Transaction coverage:</span> <b>{{ app_metadata.earliest_transaction }} through {{ app_metadata.latest_transaction }}</b></div>
+<div class="home-overview">
+  <div class="home-title-row">
+    <h2>Home</h2>
+    <p class="note">Select a query module from the list below</p>
   </div>
-</section>
+
+  <section class="data-card" aria-labelledby="data-details-heading">
+    <h3 id="data-details-heading">About the data</h3>
+    <div class="data-details">
+      <div><span class="data-label">Source data:</span> <b>{{ app_metadata.source_data }}</b></div>
+      <div><span class="data-label">Obtained via:</span> <b>{{ app_metadata.obtained_via }}</b></div>
+      <div><span class="data-label">Data received:</span> <b>{{ app_metadata.date }}</b></div>
+      <div><span class="data-label">Transaction coverage:</span> <b>{{ app_metadata.earliest_transaction }} through {{ app_metadata.latest_transaction }}</b></div>
+    </div>
+  </section>
+</div>
 
 <section class="module-section" aria-labelledby="query-modules-heading">
   <h3 id="query-modules-heading">Available Query Modules</h3>
@@ -378,7 +388,6 @@ QUERY_HTML = LAYOUT_START + """
         <option value="{{ key }}" {% if key == qkey %}selected{% endif %}>{{ mod.META["name"] }}</option>
       {% endfor %}
     </select>
-    <button class="secondary" formaction="{{ url_for('refresh') }}" formmethod="post" type="submit">Refresh Queries</button>
   </div>
 </form>
 
@@ -444,6 +453,7 @@ def _template_context(**extra):
     context = {
         "css": BASE_CSS,
         "home_icon": HOME_ICON,
+        "show_home_icon": False,
         "year": datetime.now().year,
         "organization_url": ORGANIZATION_URL,
         "source_url": SOURCE_URL,
@@ -499,6 +509,7 @@ def _render_query(qkey, form=None, headers=None, rows=None, error=None):
             rows=rows,
             error=error,
             len=len,
+            show_home_icon=True,
         ),
     )
 
