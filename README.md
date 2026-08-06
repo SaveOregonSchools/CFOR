@@ -87,6 +87,12 @@ OLLAMA_TIMEOUT=180
 
 Separate fallback endpoints with commas. The **Ask the Campaign Finance Database** module sends only its schema guide and your question to those endpoints; database rows and results remain local. Generated SQL is shown in the results and must pass CFOR's conservative validator: one `SELECT`/`WITH` statement, approved tables and qualified columns, a numeric limit of 500 or fewer, no write/admin keywords, read-only SQLite access, and a 30-second execution cutoff. You can also paste SQL into manual validation mode without contacting Ollama.
 
+The model schema is maintained in `src/cfor/ai/cfor_ai_schema.md` and is included
+fresh in every generation and model-repair request. CFOR additionally performs
+deterministic local repairs for a small set of unambiguous model mistakes, such
+as aggregate functions placed in `GROUP BY` and committee-style column names
+mistakenly used for the `filers` table.
+
 ## Investigation workflow
 
 Pattern-result rows include a local save/review control. A saved lead records a stable finding ID, investigation name, human review label, notes, interest score, committee IDs, transaction IDs, dates, and explanation in `data/cfor_reviews.db`. This sidecar database is ignored by Git and can be relocated with `CFOR_REVIEWS_DB_PATH`.

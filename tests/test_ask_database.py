@@ -1,6 +1,8 @@
 import sqlite3
 import json
 
+import pytest
+
 import cfor.common
 from cfor.queries import ask_database
 
@@ -40,6 +42,51 @@ def test_sql_validator_allows_curated_read_only_query() -> None:
     assert valid is True
     assert message == "SQL passed validation."
 
+    cte_valid, _ = ask_database._validate_sql(
+        "WITH selected AS (SELECT f.filer_id AS id FROM filers AS f LIMIT 10) "
+        "SELECT selected.id FROM selected LIMIT 10"
+    )
+    assert cte_valid is True
+
+
+def test_sql_validator_rejects_and_locally_repairs_aggregate_grouping() -> None:
+    sql = (
+        "SELECT f.filer, SUM(t.amount_num) AS total "
+        "FROM transactions AS t JOIN filers AS f ON f.filer_id = t.filer_id "
+        "GROUP BY f.filer, SUM(t.amount_num) ORDER BY total DESC LIMIT 20"
+    )
+
+    valid, message = ask_database._validate_sql(sql)
+    assert valid is False
+    assert "Aggregate functions are not allowed" in message
+
+    repaired = ask_database._known_error_repair(sql, message)
+    assert repaired is not None
+    assert "GROUP BY f.filer ORDER BY" in repaired
+    assert "SELECT f.filer, SUM(t.amount_num)" in repaired
+    assert ask_database._validate_sql(repaired)[0] is True
+
+
+@pytest.mark.parametrize("bad_alias", ["c", "f"])
+def test_known_repair_corrects_filer_committee_column_hallucinations(
+    bad_alias,
+) -> None:
+    sql = (
+        f"SELECT {bad_alias}.committee_id, {bad_alias}.committee_name, "
+        "SUM(t.amount_num) AS total "
+        "FROM transactions AS t JOIN filers AS f ON f.filer_id = t.filer_id "
+        f"GROUP BY {bad_alias}.committee_id, {bad_alias}.committee_name "
+        "ORDER BY total DESC LIMIT 20"
+    )
+    valid, message = ask_database._validate_sql(sql)
+    assert valid is False
+
+    repaired = ask_database._known_error_repair(sql, message)
+    assert repaired is not None
+    assert "f.filer_id" in repaired
+    assert "f.filer" in repaired
+    assert ask_database._validate_sql(repaired)[0] is True
+
 
 def test_sql_validator_blocks_unsafe_or_unapproved_sql() -> None:
     cases = [
@@ -48,6 +95,7 @@ def test_sql_validator_blocks_unsafe_or_unapproved_sql() -> None:
         "SELECT * FROM filers LIMIT 501",
         "SELECT * FROM sqlite_master LIMIT 10",
         "SELECT f.not_a_column FROM filers AS f LIMIT 10",
+        "SELECT c.committee_id FROM filers AS f LIMIT 10",
         "SELECT randomblob(1000000) FROM filers LIMIT 1",
     ]
     for sql in cases:
@@ -87,4 +135,63 @@ def test_manual_sql_runs_read_only_preview(tmp_path, monkeypatch) -> None:
         False,
     )
     assert blocked_headers == ask_database.HEADERS
-    assert blocked_rows[0][1] == "sql_error"
+    assert blocked_rows[0][1] == "validation_error"
+
+
+def test_generated_query_uses_local_repair_before_model_retry(
+    tmp_path, monkeypatch
+) -> None:
+    db_path = tmp_path / "aggregate-repair.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE filers (filer_id TEXT, filer TEXT, filer_norm TEXT, "
+            "transaction_count INTEGER, first_tran_date TEXT, last_tran_date TEXT, "
+            "total_money_in REAL, total_money_out REAL)"
+        )
+        conn.execute(
+            "CREATE TABLE transactions (filer_id TEXT, tran_date_iso TEXT, "
+            "transaction_direction TEXT, amount_num REAL)"
+        )
+        conn.executemany(
+            "INSERT INTO filers VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("1", "Committee One", "committee one", 2, "2025-01-01", "2025-02-01", 300, 0),
+                ("2", "Committee Two", "committee two", 1, "2025-03-01", "2025-03-01", 50, 0),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO transactions VALUES (?, ?, ?, ?)",
+            [
+                ("1", "2025-01-01", "money_in", 100),
+                ("1", "2025-02-01", "money_in", 200),
+                ("2", "2025-03-01", "money_in", 50),
+            ],
+        )
+
+    monkeypatch.setattr(cfor.common, "DB_PATH", db_path)
+
+    def unexpected_model_repair(*args):
+        pytest.fail("The known SQL error should be repaired locally.")
+
+    monkeypatch.setattr(ask_database, "_repair", unexpected_model_repair)
+    bad_sql = (
+        "SELECT f.filer AS committee_name, "
+        "SUM(t.amount_num) AS total_contributions_2025 "
+        "FROM transactions AS t JOIN filers AS f ON t.filer_id = f.filer_id "
+        "WHERE strftime('%Y', t.tran_date_iso) = '2025' "
+        "AND t.transaction_direction = 'money_in' "
+        "GROUP BY f.filer, SUM(t.amount_num) "
+        "ORDER BY total_contributions_2025 DESC LIMIT 20"
+    )
+
+    headers, rows = ask_database._validated_run(
+        "What were the top committees?", bad_sql, "unused", True
+    )
+
+    assert headers == [
+        "generated_sql", "sql_status", "committee_name", "total_contributions_2025"
+    ]
+    assert rows[0][1] == "validated_repaired"
+    assert rows[0][2:] == ("Committee One", 300.0)
+    assert rows[1][2:] == ("Committee Two", 50.0)
+    assert "GROUP BY f.filer ORDER BY" in rows[0][0]

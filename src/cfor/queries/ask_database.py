@@ -124,6 +124,9 @@ FORBIDDEN_FUNCTIONS = {
     "load_extension", "readfile", "writefile", "fts3_tokenizer", "randomblob",
     "zeroblob",
 }
+AGGREGATE_FUNCTIONS = {
+    "avg", "count", "group_concat", "max", "min", "string_agg", "sum", "total",
+}
 
 _LAST_KEY = None
 _LAST_HEADERS = None
@@ -190,6 +193,205 @@ def _strip_strings(sql: str) -> str:
     return re.sub(r"'(?:''|[^'])*'", "''", sql)
 
 
+def _mask_sql_literals(sql: str) -> str:
+    """Mask quoted values and comments while preserving string positions."""
+    chars = list(sql)
+    index = 0
+    quote = None
+    while index < len(chars):
+        char = chars[index]
+        next_char = chars[index + 1] if index + 1 < len(chars) else ""
+        if quote is None and char == "-" and next_char == "-":
+            chars[index] = chars[index + 1] = " "
+            index += 2
+            while index < len(chars) and chars[index] not in "\r\n":
+                chars[index] = " "
+                index += 1
+            continue
+        if quote is None and char == "/" and next_char == "*":
+            chars[index] = chars[index + 1] = " "
+            index += 2
+            while index < len(chars):
+                if chars[index] == "*" and index + 1 < len(chars) and chars[index + 1] == "/":
+                    chars[index] = chars[index + 1] = " "
+                    index += 2
+                    break
+                chars[index] = " "
+                index += 1
+            continue
+        if quote is None and char in {"'", '"', "`"}:
+            quote = char
+            chars[index] = " "
+        elif quote is not None:
+            chars[index] = " "
+            if char == quote:
+                if index + 1 < len(chars) and chars[index + 1] == quote:
+                    chars[index + 1] = " "
+                    index += 1
+                else:
+                    quote = None
+        index += 1
+    return "".join(chars)
+
+
+def _group_by_spans(sql: str) -> list[tuple[int, int]]:
+    """Locate GROUP BY expression spans, including those inside CTEs/subqueries."""
+    masked = _mask_sql_literals(sql)
+    group_pattern = re.compile(r"\bGROUP\s+BY\b", re.IGNORECASE)
+    boundary_pattern = re.compile(
+        r"\b(?:HAVING|WINDOW|ORDER\s+BY|LIMIT|UNION|INTERSECT|EXCEPT)\b",
+        re.IGNORECASE,
+    )
+    spans = []
+    for match in group_pattern.finditer(masked):
+        base_depth = masked[: match.start()].count("(") - masked[: match.start()].count(")")
+        depth = base_depth
+        index = match.end()
+        end = len(masked)
+        while index < len(masked):
+            char = masked[index]
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                if depth == base_depth:
+                    end = index
+                    break
+                depth -= 1
+            elif depth == base_depth:
+                boundary = boundary_pattern.match(masked, index)
+                if boundary:
+                    end = index
+                    break
+                if char == ";":
+                    end = index
+                    break
+            index += 1
+        spans.append((match.end(), end))
+    return spans
+
+
+def _split_sql_expressions(value: str) -> list[str]:
+    masked = _mask_sql_literals(value)
+    items = []
+    start = 0
+    depth = 0
+    for index, char in enumerate(masked):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            items.append(value[start:index].strip())
+            start = index + 1
+    items.append(value[start:].strip())
+    return [item for item in items if item]
+
+
+def _contains_aggregate(expression: str) -> bool:
+    names = "|".join(sorted(AGGREGATE_FUNCTIONS))
+    return bool(
+        re.search(
+            rf"\b(?:{names})\s*\(",
+            _mask_sql_literals(expression),
+            re.IGNORECASE,
+        )
+    )
+
+
+def _aggregate_group_by_items(sql: str) -> list[str]:
+    items = []
+    for start, end in _group_by_spans(sql):
+        items.extend(
+            item for item in _split_sql_expressions(sql[start:end])
+            if _contains_aggregate(item)
+        )
+    return items
+
+
+def _repair_aggregate_group_by(sql: str) -> str | None:
+    """Remove invalid aggregate grouping keys when valid keys remain."""
+    replacements = []
+    for start, end in _group_by_spans(sql):
+        items = _split_sql_expressions(sql[start:end])
+        kept = [item for item in items if not _contains_aggregate(item)]
+        if len(kept) != len(items) and kept:
+            replacements.append((start, end, " " + ", ".join(kept) + " "))
+    if not replacements:
+        return None
+    repaired = sql
+    for start, end, replacement in reversed(replacements):
+        repaired = repaired[:start] + replacement + repaired[end:]
+    return repaired
+
+
+def _repair_filer_columns(sql: str, error: str) -> str | None:
+    """Correct common committee-column hallucinations for one filers alias."""
+    lowered_error = error.casefold()
+    if not any(
+        phrase in lowered_error
+        for phrase in (
+            "not a declared table or query alias",
+            "is not approved for filers",
+            "no such column",
+        )
+    ):
+        return None
+    filer_aliases = [alias for table, alias in _table_refs(sql) if table == "filers"]
+    if len(set(filer_aliases)) != 1:
+        return None
+    filer_alias = filer_aliases[0]
+    declared_aliases = {
+        alias for _, alias in _table_refs(sql)
+    } | _cte_names(sql)
+    declared_aliases.update(
+        alias.lower()
+        for alias in re.findall(
+            r"\)\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*)\b",
+            _mask_sql_literals(sql),
+            re.IGNORECASE,
+        )
+    )
+    changed = False
+
+    def replace(match):
+        nonlocal changed
+        qualifier = match.group(1)
+        column = match.group(2).casefold()
+        qualifier_key = qualifier.casefold()
+        is_filer_alias = qualifier_key == filer_alias
+        is_reported_unknown = (
+            qualifier_key not in declared_aliases
+            and f"{qualifier_key} is not a declared" in lowered_error
+        )
+        wrong_declared_column = (
+            is_filer_alias
+            and f"{qualifier_key}.{column} is not approved for filers" in lowered_error
+        )
+        missing_column = f"no such column: {qualifier_key}.{column}" in lowered_error
+        if not (is_reported_unknown or wrong_declared_column or missing_column):
+            return match.group(0)
+        changed = True
+        corrected = "filer_id" if column == "committee_id" else "filer"
+        return f"{filer_alias}.{corrected}"
+
+    repaired = re.sub(
+        r"\b([a-zA-Z_][a-zA-Z0-9_]*)\.(committee_id|committee_name)\b",
+        replace,
+        sql,
+        flags=re.IGNORECASE,
+    )
+    return repaired if changed else None
+
+
+def _known_error_repair(sql: str, error: str) -> str | None:
+    filer_repair = _repair_filer_columns(sql, error)
+    if filer_repair:
+        return filer_repair
+    if "aggregate functions are not allowed in the group by clause" in error.casefold():
+        return _repair_aggregate_group_by(sql)
+    return None
+
+
 def _cte_names(sql: str) -> set[str]:
     if not sql.lstrip().lower().startswith("with"):
         return set()
@@ -244,6 +446,13 @@ def _validate_sql(sql: str) -> Tuple[bool, str]:
     if bad_functions:
         return False, f"Forbidden SQLite function found: {', '.join(bad_functions)}"
 
+    bad_group_items = _aggregate_group_by_items(cleaned)
+    if bad_group_items:
+        return False, (
+            "Aggregate functions are not allowed in the GROUP BY clause: "
+            + ", ".join(bad_group_items)
+        )
+
     limit_matches = re.findall(r"\bLIMIT\s+(\d+)\b", code_only, re.IGNORECASE)
     if not limit_matches:
         return False, "SQL must include a numeric LIMIT of 500 or fewer."
@@ -266,19 +475,50 @@ def _validate_sql(sql: str) -> Tuple[bool, str]:
         elif table in ctes:
             alias_to_table[alias] = None
             alias_to_table[table] = None
+    derived_aliases = {
+        alias.lower()
+        for alias in re.findall(
+            r"\)\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*)\b",
+            _mask_sql_literals(cleaned),
+            re.IGNORECASE,
+        )
+    }
+    for alias in derived_aliases:
+        alias_to_table.setdefault(alias, None)
     problems = []
     for alias, column in re.findall(
         r"\b([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)\b",
         _strip_strings(cleaned),
     ):
         table = alias_to_table.get(alias.lower(), "unknown_alias")
-        if table in {None, "unknown_alias"}:
+        if table == "unknown_alias":
+            problems.append(f"{alias} is not a declared table or query alias")
+            continue
+        if table is None:
             continue
         if column.lower() not in APPROVED_COLUMNS[table]:
             problems.append(f"{alias}.{column} is not approved for {table}")
     if problems:
         return False, "Unknown or non-approved column reference(s): " + "; ".join(sorted(set(problems)))
     return True, "SQL passed validation."
+
+
+def _validate_with_known_repairs(
+    sql: str, *, allow_repair: bool
+) -> tuple[bool, str, str, bool]:
+    """Validate and repeatedly apply only deterministic, schema-safe repairs."""
+    repaired = False
+    for _ in range(4):
+        valid, message = _validate_sql(sql)
+        if valid or not allow_repair:
+            return valid, message, sql, repaired
+        replacement = _known_error_repair(sql, message)
+        if not replacement or replacement == sql:
+            return valid, message, sql, repaired
+        sql = replacement
+        repaired = True
+    valid, message = _validate_sql(sql)
+    return valid, message, sql, repaired
 
 
 def _extract_content(data: dict) -> str:
@@ -340,6 +580,12 @@ Convert the user's question into exactly one SQLite SELECT or WITH query.
 Return SQL only: no explanation, markdown, or backticks.
 Use only the schema guide. Always include a numeric LIMIT of 500 or fewer.
 Prefer v_committee_money_edges for committee-to-committee movement so matching reports are not double-counted.
+When the user specifically asks for contributions, use Cash Contribution plus
+In-Kind Contribution rather than treating every money_in receipt as a contribution.
+Use only table aliases that are declared in FROM or JOIN. The filers table uses
+filer_id and filer, not committee_id or committee_name.
+GROUP BY must contain only non-aggregate grouping expressions. Never put SUM,
+COUNT, AVG, MIN, MAX, or another aggregate function in GROUP BY.
 Do not imply that an unusual pattern or penalty record proves wrongdoing.
 
 SCHEMA GUIDE:
@@ -359,6 +605,10 @@ def _repair(question: str, sql: str, error: str, model: str) -> Tuple[str, str]:
 Repair one SQLite query for the CFOR database. Return SQL only, with no markdown
 or explanation. It must be a single SELECT/WITH statement using only the schema
 guide and must include LIMIT 500 or fewer.
+Use only table aliases declared in FROM or JOIN and re-check every selected
+column against the schema guide.
+GROUP BY must contain only non-aggregate grouping expressions. Never put an
+aggregate function such as SUM or COUNT in GROUP BY.
 
 SCHEMA GUIDE:
 {_schema_guide()}
@@ -434,14 +684,17 @@ def _result_rows(sql: str, status: str, headers: List[str], rows: List[Tuple]):
 
 
 def _validated_run(question: str, sql: str, model: str, allow_repair: bool):
-    valid, message = _validate_sql(sql)
-    repaired = False
+    valid, message, sql, repaired = _validate_with_known_repairs(
+        sql, allow_repair=allow_repair
+    )
     if not valid and allow_repair:
         repair_status, replacement = _repair(question, sql, message, model)
         if repair_status == "ok":
-            valid, message = _validate_sql(replacement)
-            if valid:
-                sql, repaired = replacement, True
+            valid, message, replacement, local_repaired = _validate_with_known_repairs(
+                replacement, allow_repair=True
+            )
+            sql = replacement
+            repaired = repaired or local_repaired or valid
     if not valid:
         return HEADERS, [(question, "validation_error", f"{message}\n\nSQL:\n{sql}")]
     try:
@@ -450,14 +703,46 @@ def _validated_run(question: str, sql: str, model: str, allow_repair: bool):
         first_error = f"{type(exc).__name__}: {exc}"
         if not allow_repair:
             return HEADERS, [(question, "sql_error", f"{first_error}\n\nSQL:\n{sql}")]
+        replacement = _known_error_repair(sql, first_error)
+        if replacement:
+            valid2, message2, replacement, _ = _validate_with_known_repairs(
+                replacement, allow_repair=True
+            )
+            if valid2:
+                try:
+                    headers, rows = _run_sql(replacement)
+                    sql, repaired = replacement, True
+                    return _result_rows(sql, "validated_repaired", headers, rows)
+                except Exception as local_error:
+                    first_error = f"{type(local_error).__name__}: {local_error}"
+                    sql = replacement
         repair_status, replacement = _repair(question, sql, first_error, model)
-        valid2, message2 = _validate_sql(replacement) if repair_status == "ok" else (False, replacement)
+        if repair_status == "ok":
+            valid2, message2, replacement, _ = _validate_with_known_repairs(
+                replacement, allow_repair=True
+            )
+        else:
+            valid2, message2 = False, replacement
         if not valid2:
             return HEADERS, [(question, "sql_error_repair_failed", f"{first_error}\n\n{message2}\n\nSQL:\n{sql}")]
         try:
             headers, rows = _run_sql(replacement)
             sql, repaired = replacement, True
         except Exception as second:
+            second_error = f"{type(second).__name__}: {second}"
+            local_replacement = _known_error_repair(replacement, second_error)
+            if local_replacement:
+                valid3, _, local_replacement, _ = _validate_with_known_repairs(
+                    local_replacement, allow_repair=True
+                )
+                if valid3:
+                    try:
+                        headers, rows = _run_sql(local_replacement)
+                        return _result_rows(
+                            local_replacement, "validated_repaired", headers, rows
+                        )
+                    except Exception:
+                        pass
             return HEADERS, [(question, "sql_error_after_repair", f"{type(second).__name__}: {second}\n\nSQL:\n{replacement}")]
     return _result_rows(sql, "validated_repaired" if repaired else "validated", headers, rows)
 

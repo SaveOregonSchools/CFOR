@@ -10,6 +10,9 @@ below. Always include a numeric `LIMIT` of 500 or fewer.
 - `amount_num` and `aggregate_amount_num` are numeric dollar values. Prefer
   `amount_num` for transaction amounts.
 - `transaction_direction` is `money_in`, `money_out`, `adjustment`, or `other`.
+- When a question specifically asks for contributions, filter `SUBTYPE` to
+  `Cash Contribution` and `In-Kind Contribution`. `money_in` is broader and
+  also includes items sold, miscellaneous receipts, and contribution refunds.
 - Oregon stores both original and amended transaction rows in some exports. For
   general transaction research, state whether a question needs all reported
   rows or a current-version approximation. The curated committee-money view is
@@ -103,9 +106,14 @@ One normalized purpose-code row per transaction code.
 ## Query patterns
 
 - Join penalty notices to filers or transactions with `filer_id`.
+- Use only aliases declared in `FROM` or `JOIN`. The `filers` table has
+  `filer_id` and `filer`; it does not have `committee_id` or `committee_name`.
 - Join `purpose_codes.tran_id` to `transactions.TRAN_ID`.
 - For committee paths or transfers, use source/target IDs from
   `v_committee_money_edges`.
 - For percentages use `100.0 * numerator / NULLIF(denominator, 0)`.
 - For top-N results, use `ORDER BY` on the requested measure and a numeric LIMIT.
+- `GROUP BY` contains only non-aggregate grouping expressions. Never put
+  `SUM(...)`, `COUNT(...)`, `AVG(...)`, `MIN(...)`, `MAX(...)`, or another
+  aggregate function in `GROUP BY`.
 - Use `ROUND(..., 2)` for displayed dollar totals and percentages.
