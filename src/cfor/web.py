@@ -825,6 +825,7 @@ def save_review():
         "investigation_patterns",
         "committee_activity_patterns",
         "coordination_patterns",
+        "oregon_law_review",
         "reporting_review",
     }:
         return "Unknown review source module.", 400

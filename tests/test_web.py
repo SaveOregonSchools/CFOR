@@ -34,7 +34,7 @@ def test_home_lists_modules_and_data_details(web) -> None:
     assert b"About the data" in response.data
     assert b"Public Records Request" in response.data
     assert b"January 28, 2026" in response.data
-    assert response.data.count(b'class="module-button"') == 17
+    assert response.data.count(b'class="module-button"') == 18
     assert b"Open Investigation Dashboard" in response.data
     assert b'class="home-overview"' in response.data
     assert b'aria-label="Home"' not in response.data

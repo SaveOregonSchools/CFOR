@@ -1,0 +1,172 @@
+{
+  "ruleset_id": "oregon-campaign-finance-law-review",
+  "version": "2026.08-v1",
+  "title": "Oregon Law Review — current-data rules",
+  "verified_on": "2026-08-05",
+  "supported_transaction_start": "2025-01-01",
+  "supported_transaction_end": "2026-01-28",
+  "legal_conclusion": false,
+  "result_states": [
+    "appears_consistent",
+    "potential_issue",
+    "additional_facts_needed",
+    "cannot_evaluate",
+    "not_applicable"
+  ],
+  "disclaimer": "CFOR applies cited disclosure and reporting criteria to public export fields. Results are research leads, not findings that Oregon law was violated. Corrections, exemptions, private records, filing history, and circumstances considered by the Elections Division may not appear in the export.",
+  "sources": {
+    "ors_260": {
+      "title": "Oregon Revised Statutes, Chapter 260 (2025 Edition with 2026 session notices)",
+      "url": "https://www.oregonlegislature.gov/bills_laws/ors/ors260.html",
+      "publisher": "Oregon Legislative Assembly",
+      "verified_on": "2026-08-05"
+    },
+    "campaign_finance_manual_2025": {
+      "title": "Oregon Campaign Finance Manual, Rev. 01/2025",
+      "url": "https://sos.oregon.gov/elections/Documents/campaign-finance.pdf",
+      "publisher": "Oregon Secretary of State, Elections Division",
+      "verified_on": "2026-08-05"
+    },
+    "orestar_transaction_manual": {
+      "title": "ORESTAR User’s Manual: Transaction Filing",
+      "url": "https://sos.oregon.gov/elections/documents/orestartransfiling.pdf",
+      "publisher": "Oregon Secretary of State, Elections Division",
+      "verified_on": "2026-08-05"
+    }
+  },
+  "rules": [
+    {
+      "rule_id": "or_recorded_filing_after_due",
+      "name": "Recorded filing after ORESTAR due date",
+      "status": "active",
+      "run_in_all": true,
+      "observation_level": "transaction",
+      "default_severity": "attention",
+      "citations": [
+        {"source_id": "ors_260", "pinpoint": "ORS 260.057(2)-(5)"},
+        {"source_id": "campaign_finance_manual_2025", "pinpoint": "pp. 14-26"}
+      ],
+      "required_fields": ["TRAN_DATE", "DUE_DATE", "FILED_DATE", "TRAN_STATUS"],
+      "limitations": "The rule uses the due date recorded in the ORESTAR export. Committee election activity, special schedules, corrections, and the original filing history are not independently reconstructed. An amended row may reflect the amendment filing rather than the first filing."
+    },
+    {
+      "rule_id": "or_contributor_detail_over_100",
+      "name": "Contributor detail after calendar-year aggregate exceeds $100",
+      "status": "active",
+      "run_in_all": true,
+      "observation_level": "transaction",
+      "default_severity": "review",
+      "citations": [
+        {"source_id": "ors_260", "pinpoint": "ORS 260.083(1)(a); ORS 260.085"},
+        {"source_id": "campaign_finance_manual_2025", "pinpoint": "pp. 14 and 71-73"}
+      ],
+      "required_fields": ["AGGREGATE_AMOUNT", "CONTRIBUTOR_PAYEE", "BOOK_TYPE", "ADDR_LINE1", "CITY", "STATE", "OCCPTN_TXT", "EMP_NAME", "EMP_CITY", "EMP_STATE", "NOT_EMPLOYED", "SELF_EMPLOYED"],
+      "limitations": "A missing occupation or employer is not by itself evidence of a violation. ORS 260.085 permits a documented written-request process that is not visible in the public transaction export. ORESTAR's miscellaneous $100-and-under buckets are excluded because their totals can represent multiple unitemized contributors. Identity normalization and committee-entered aggregate values can also require verification."
+    },
+    {
+      "rule_id": "or_payee_detail_over_100",
+      "name": "Payee and purpose detail after calendar-year aggregate exceeds $100",
+      "status": "active",
+      "run_in_all": true,
+      "observation_level": "transaction",
+      "default_severity": "review",
+      "citations": [
+        {"source_id": "ors_260", "pinpoint": "ORS 260.083(1)(b)"},
+        {"source_id": "campaign_finance_manual_2025", "pinpoint": "pp. 14 and 71-73"}
+      ],
+      "required_fields": ["AGGREGATE_AMOUNT", "CONTRIBUTOR_PAYEE", "CITY", "COUNTY", "STATE", "PURPOSE_CODES", "PURP_DESC"],
+      "limitations": "CFOR tests whether public export fields are populated; it does not decide whether supplied language is substantively sufficient or whether multiple payee records should be aggregated as one entity. ORESTAR's miscellaneous $100-and-under buckets are excluded because their totals can represent multiple unitemized payees."
+    },
+    {
+      "rule_id": "or_required_description_missing",
+      "name": "Purpose or subtype marked as requiring description",
+      "status": "active",
+      "run_in_all": true,
+      "observation_level": "transaction",
+      "default_severity": "attention",
+      "citations": [
+        {"source_id": "ors_260", "pinpoint": "ORS 260.083(1)(b) and (3)-(4)"},
+        {"source_id": "campaign_finance_manual_2025", "pinpoint": "pp. 52-54"}
+      ],
+      "required_fields": ["SUBTYPE", "PURPOSE_CODES", "PURP_DESC"],
+      "limitations": "The rule follows ORESTAR labels and the manual’s listed description requirements. It checks for a blank public description, not the quality or truth of a supplied description."
+    },
+    {
+      "rule_id": "or_loan_terms_missing",
+      "name": "Loan lender or terms fields missing",
+      "status": "active",
+      "run_in_all": true,
+      "observation_level": "loan transaction",
+      "default_severity": "attention",
+      "citations": [
+        {"source_id": "ors_260", "pinpoint": "ORS 260.056; ORS 260.083(1)(c)"},
+        {"source_id": "campaign_finance_manual_2025", "pinpoint": "Loan transaction instructions"}
+      ],
+      "required_fields": ["CONTRIBUTOR_PAYEE", "INTRST_RATE", "PYMT_SCHED_TXT"],
+      "limitations": "The public export does not establish whether a written agreement was retained or whether all cosigner and guarantor information was separately documented. A zero-interest loan is complete only when zero is expressly reported."
+    },
+    {
+      "rule_id": "or_in_kind_cross_report",
+      "name": "Committee-sourced in-kind cross-report check",
+      "status": "active",
+      "run_in_all": false,
+      "observation_level": "in-kind transaction",
+      "default_severity": "review",
+      "citations": [
+        {"source_id": "ors_260", "pinpoint": "ORS 260.064; ORS 260.083(3)-(4); ORS 260.095"},
+        {"source_id": "campaign_finance_manual_2025", "pinpoint": "In-kind contribution and transaction-association instructions"}
+      ],
+      "required_fields": ["CONTRIBUTOR_PAYEE_COMMITTEE_ID", "SUBTYPE", "AMOUNT", "TRAN_DATE"],
+      "limitations": "The export does not expose every transaction association or notice between committees. An original expenditure may name a vendor rather than the beneficiary committee. Therefore, no exact mirror produces cannot_evaluate, not a potential-issue result."
+    },
+    {
+      "rule_id": "or_election_window_deadline",
+      "name": "Election-specific seven-day filing schedule",
+      "status": "deferred",
+      "deferred_reason": "Requires dated committee election-activity and opt-out records plus a versioned primary, general, special, recall, and petition election calendar.",
+      "citations": [{"source_id": "ors_260", "pinpoint": "ORS 260.057(3)-(5)"}]
+    },
+    {
+      "rule_id": "or_statement_organization_deadline",
+      "name": "Statement of organization and amendment deadlines",
+      "status": "deferred",
+      "deferred_reason": "Requires complete Statement of Organization histories and dated officer, account, and election-activity changes from the pending ORESTAR records.",
+      "citations": [{"source_id": "ors_260", "pinpoint": "ORS 260.035; 260.039; 260.042"}]
+    },
+    {
+      "rule_id": "or_limited_certificate_threshold",
+      "name": "Certificate of Limited Contributions and Expenditures threshold",
+      "status": "deferred",
+      "deferred_reason": "Requires certificate filing histories and committee eligibility; transaction totals alone cannot establish that a certificate was filed or remained operative.",
+      "citations": [{"source_id": "ors_260", "pinpoint": "ORS 260.043; 260.112"}]
+    },
+    {
+      "rule_id": "or_legislative_session_deadline",
+      "name": "Legislative-session contribution reporting schedule",
+      "status": "deferred",
+      "deferred_reason": "Requires office/candidate/controlled-committee classifications and a versioned calendar of annual and special legislative sessions.",
+      "citations": [{"source_id": "ors_260", "pinpoint": "ORS 260.076"}]
+    },
+    {
+      "rule_id": "or_independent_expenditure_threshold",
+      "name": "Independent-expenditure $250 threshold and filing schedule",
+      "status": "deferred",
+      "deferred_reason": "The current export does not contain a reliable categorical independent-expenditure indicator; free-text keyword matching would be materially incomplete.",
+      "citations": [{"source_id": "ors_260", "pinpoint": "ORS 260.044"}]
+    },
+    {
+      "rule_id": "or_deposit_within_seven_business_days",
+      "name": "Contribution deposited within seven business days",
+      "status": "deferred",
+      "deferred_reason": "The public transaction export has transaction and filing dates but no campaign-account deposit date.",
+      "citations": [{"source_id": "ors_260", "pinpoint": "ORS 260.054(5)"}]
+    },
+    {
+      "rule_id": "or_2027_contribution_limits",
+      "name": "Contribution limits and carry-forward rules operative in 2027",
+      "status": "deferred",
+      "deferred_reason": "These provisions are outside the current database coverage and require a separately verified future-effective rule pack, office classifications, election cycles, contributor-control relationships, and exemptions.",
+      "citations": [{"source_id": "ors_260", "pinpoint": "ORS 260.014; 260.016; 260.018"}]
+    }
+  ]
+}

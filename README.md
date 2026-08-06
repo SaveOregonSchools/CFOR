@@ -133,6 +133,47 @@ late-filing clusters, rare transaction-version changes, and selected penalty
 statuses. The ruleset is deliberately versioned and descriptive: it does not
 encode or claim Oregon legal deadlines, excuses, liability, or violations.
 
+### Oregon Law Review
+
+Oregon Law Review is a separate, citation-backed research module. Ruleset
+`2026.08-v1` was verified on August 5, 2026 against [ORS Chapter
+260](https://www.oregonlegislature.gov/bills_laws/ors/ors260.html), the Oregon
+Secretary of State's [Campaign Finance Manual, revision
+01/2025](https://sos.oregon.gov/elections/Documents/campaign-finance.pdf), and
+the [ORESTAR Transaction Filing
+manual](https://sos.oregon.gov/elections/documents/orestartransfiling.pdf).
+This first ruleset is intentionally limited to transactions dated January 1,
+2025 through the current database cutoff, January 28, 2026.
+
+The current public export supports six narrowly scoped checks:
+
+- a recorded filing date later than the recorded ORESTAR due date;
+- contributor identity, address, occupation, and employer fields after the
+  reported calendar-year aggregate exceeds $100;
+- payee, location, and purpose fields after that aggregate exceeds $100;
+- blank descriptions where an ORESTAR purpose or subtype calls for one;
+- missing lender, interest-rate, or repayment-schedule fields for received
+  loans; and
+- a targeted, conservative cross-report check for committee-sourced in-kind
+  contributions.
+
+Every result carries its rule version, source citation, evidence summary,
+fields to review, and known limitations. The result vocabulary is explicit:
+`potential_issue`, `additional_facts_needed`, `cannot_evaluate`,
+`appears_consistent`, or `not_applicable`. These are triage states, not legal
+conclusions. In particular, occupation or employer gaps can require private
+written-request records, amendments can obscure an original filing time, and
+an unmatched in-kind report is classified as `cannot_evaluate`.
+
+Seven candidate rules remain visible but disabled with their data dependency:
+election-window deadlines, Statement of Organization deadlines, limited-
+expenditure certificates, legislative-session reporting, independent-
+expenditure reporting, campaign-account deposit timing, and contribution-limit
+rules that become operative in 2027. CFOR will not activate them until the
+needed committee histories, election classifications/calendars, deposit dates,
+or reliable transaction classifications are available and the applicable law
+version has been verified.
+
 Results are research leads for human review; they do not establish common
 control, improper conduct, or a violation of law. Historical penalty totals are
 shown only as context and do not increase a pattern's interest score.
