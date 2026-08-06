@@ -110,6 +110,29 @@ def test_query_runs_on_its_own_url(web) -> None:
     assert b"Preview contains <b>0</b> rows" in response.data
 
 
+def test_ask_database_displays_sql_above_a_data_only_table(web) -> None:
+    response = web.app.test_client().post(
+        "/query/ask_database",
+        data={
+            "qkey": "ask_database",
+            "sql_mode": "manual",
+            "manual_sql": (
+                "SELECT t.tran_date_iso AS transaction_date "
+                "FROM transactions AS t LIMIT 10"
+            ),
+            "_limit": "10",
+        },
+    )
+
+    assert response.status_code == 200
+    assert b"Generated SQL" in response.data
+    assert b'class="sql-box"' in response.data
+    assert b"Validated" in response.data
+    assert b"<th>transaction_date</th>" in response.data
+    assert b"<th>generated_sql</th>" not in response.data
+    assert b"<th>sql_status</th>" not in response.data
+
+
 def test_legacy_run_redirects_post_to_query_url(web) -> None:
     response = web.app.test_client().post(
         "/run",

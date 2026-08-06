@@ -433,6 +433,28 @@ BASE_CSS = """
   .ai-brief { white-space: pre-wrap; background: #f8fbfd; border-left: 4px solid var(--primary); padding: 12px; }
   .empty-state { color: var(--muted); font-style: italic; }
   .report-note { padding: 10px; background: #fff8d6; border: 1px solid #e6d37a; }
+  .sql-result-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 24px 0 8px;
+  }
+  .sql-result-heading h3 { margin: 0; }
+  .sql-box {
+    margin: 0 0 14px;
+    padding: 12px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #f7f7f8;
+    color: #17202b;
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-size: 13px;
+    line-height: 1.45;
+  }
   .review-form {
     display: grid;
     gap: 5px;
@@ -790,19 +812,37 @@ QUERY_HTML = LAYOUT_START + """
 
 {% if headers and rows is not none %}
   <p>Showing up to <b>{{ (form or {}).get('_limit','500') }}</b> rows. Preview contains <b>{{ len(rows) }}</b> rows.</p>
-  <div style="overflow:auto; max-height:65vh; border:1px solid var(--border);">
-    <table>
-      <thead><tr>{% for h in headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
-      <tbody>
-        {% for row in rows %}
-          <tr>{% for value in row %}
-            {% set column_name = headers[loop.index0] %}
-            <td>{% if column_name in trusted_html_columns %}{{ value | safe }}{% else %}{{ value }}{% endif %}</td>
-          {% endfor %}</tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+  {% if headers|length >= 2 and headers[0] == 'generated_sql' and headers[1] == 'sql_status' and rows|length > 0 %}
+    <div class="sql-result-heading">
+      <h3>Generated SQL</h3>
+      <span class="status-pill">{{ rows[0][1] | replace('_', ' ') | title }}</span>
+    </div>
+    <pre class="sql-box">{{ rows[0][0] }}</pre>
+    <div style="overflow:auto; max-height:65vh; border:1px solid var(--border);">
+      <table>
+        <thead><tr>{% for h in headers[2:] %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>{% for value in row[2:] %}<td>{{ value }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div style="overflow:auto; max-height:65vh; border:1px solid var(--border);">
+      <table>
+        <thead><tr>{% for h in headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>{% for value in row %}
+              {% set column_name = headers[loop.index0] %}
+              <td>{% if column_name in trusted_html_columns %}{{ value | safe }}{% else %}{{ value }}{% endif %}</td>
+            {% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
 {% endif %}
 
 <script>

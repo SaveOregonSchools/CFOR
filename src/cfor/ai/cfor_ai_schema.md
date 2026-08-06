@@ -13,6 +13,9 @@ below. Always include a numeric `LIMIT` of 500 or fewer.
 - When a question specifically asks for contributions, filter `SUBTYPE` to
   `Cash Contribution` and `In-Kind Contribution`. `money_in` is broader and
   also includes items sold, miscellaneous receipts, and contribution refunds.
+- Whenever each result row represents a filer or committee, select `filer_id`
+  as the first result column alongside its name and include it in `GROUP BY`
+  when aggregation requires it. A truly global aggregate does not need one.
 - Oregon stores both original and amended transaction rows in some exports. For
   general transaction research, state whether a question needs all reported
   rows or a current-version approximation. The curated committee-money view is

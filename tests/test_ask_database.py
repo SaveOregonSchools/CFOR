@@ -51,9 +51,10 @@ def test_sql_validator_allows_curated_read_only_query() -> None:
 
 def test_sql_validator_rejects_and_locally_repairs_aggregate_grouping() -> None:
     sql = (
-        "SELECT f.filer, SUM(t.amount_num) AS total "
+        "SELECT f.filer_id, f.filer, SUM(t.amount_num) AS total "
         "FROM transactions AS t JOIN filers AS f ON f.filer_id = t.filer_id "
-        "GROUP BY f.filer, SUM(t.amount_num) ORDER BY total DESC LIMIT 20"
+        "GROUP BY f.filer_id, f.filer, SUM(t.amount_num) "
+        "ORDER BY total DESC LIMIT 20"
     )
 
     valid, message = ask_database._validate_sql(sql)
@@ -62,8 +63,8 @@ def test_sql_validator_rejects_and_locally_repairs_aggregate_grouping() -> None:
 
     repaired = ask_database._known_error_repair(sql, message)
     assert repaired is not None
-    assert "GROUP BY f.filer ORDER BY" in repaired
-    assert "SELECT f.filer, SUM(t.amount_num)" in repaired
+    assert "GROUP BY f.filer_id, f.filer ORDER BY" in repaired
+    assert "SELECT f.filer_id, f.filer, SUM(t.amount_num)" in repaired
     assert ask_database._validate_sql(repaired)[0] is True
 
 
@@ -86,6 +87,31 @@ def test_known_repair_corrects_filer_committee_column_hallucinations(
     assert "f.filer_id" in repaired
     assert "f.filer" in repaired
     assert ask_database._validate_sql(repaired)[0] is True
+
+
+def test_filer_name_results_require_and_locally_add_filer_id() -> None:
+    sql = (
+        "SELECT f.filer AS committee_name, SUM(t.amount_num) AS total "
+        "FROM transactions AS t JOIN filers AS f ON f.filer_id = t.filer_id "
+        "GROUP BY f.filer ORDER BY total DESC LIMIT 20"
+    )
+    valid, message = ask_database._validate_sql(sql)
+    assert valid is False
+    assert "must include filer_id" in message
+
+    valid, _, repaired, changed = ask_database._validate_with_known_repairs(
+        sql, allow_repair=True
+    )
+    assert valid is True
+    assert changed is True
+    assert "SELECT f.filer_id AS filer_id," in repaired
+    assert "GROUP BY f.filer, f.filer_id" in repaired
+
+    global_valid, _ = ask_database._validate_sql(
+        "SELECT SUM(t.amount_num) AS statewide_total "
+        "FROM transactions AS t LIMIT 1"
+    )
+    assert global_valid is True
 
 
 def test_sql_validator_blocks_unsafe_or_unapproved_sql() -> None:
@@ -183,15 +209,28 @@ def test_generated_query_uses_local_repair_before_model_retry(
         "GROUP BY f.filer, SUM(t.amount_num) "
         "ORDER BY total_contributions_2025 DESC LIMIT 20"
     )
-
-    headers, rows = ask_database._validated_run(
-        "What were the top committees?", bad_sql, "unused", True
-    )
+    monkeypatch.setattr(ask_database, "_generate", lambda question, model: ("ok", bad_sql))
+    ask_database._LAST_KEY = None
+    ask_database._LAST_HEADERS = None
+    ask_database._LAST_ROWS = None
+    form = {
+        "sql_mode": "generate",
+        "question": "What were the top committees?",
+        "model": "unused",
+    }
+    headers, rows = ask_database.run(form)
 
     assert headers == [
-        "generated_sql", "sql_status", "committee_name", "total_contributions_2025"
+        "generated_sql", "sql_status", "filer_id", "committee_name",
+        "total_contributions_2025",
     ]
     assert rows[0][1] == "validated_repaired"
-    assert rows[0][2:] == ("Committee One", 300.0)
-    assert rows[1][2:] == ("Committee Two", 50.0)
-    assert "GROUP BY f.filer ORDER BY" in rows[0][0]
+    assert rows[0][2:] == ("1", "Committee One", 300.0)
+    assert rows[1][2:] == ("2", "Committee Two", 50.0)
+    assert "GROUP BY f.filer, f.filer_id" in rows[0][0]
+    assert ask_database.export_headers(form) == [
+        "filer_id", "committee_name", "total_contributions_2025"
+    ]
+    assert list(ask_database.export_rows(form))[0] == (
+        "1", "Committee One", 300.0
+    )

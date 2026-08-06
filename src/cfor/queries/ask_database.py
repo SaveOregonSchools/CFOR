@@ -287,6 +287,66 @@ def _split_sql_expressions(value: str) -> list[str]:
     return [item for item in items if item]
 
 
+def _select_projection_span(sql: str) -> tuple[int, int] | None:
+    """Return the outer SELECT projection span, excluding SELECT and FROM."""
+    masked = _mask_sql_literals(sql)
+    select_pattern = re.compile(r"\bSELECT\b", re.IGNORECASE)
+    from_pattern = re.compile(r"\bFROM\b", re.IGNORECASE)
+    for match in select_pattern.finditer(masked):
+        base_depth = masked[: match.start()].count("(") - masked[: match.start()].count(")")
+        if base_depth != 0:
+            continue
+        depth = base_depth
+        index = match.end()
+        while index < len(masked):
+            char = masked[index]
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+            elif depth == base_depth and from_pattern.match(masked, index):
+                return match.end(), index
+            index += 1
+    return None
+
+
+def _direct_selected_column(expression: str) -> tuple[str, str] | None:
+    value = expression.strip()
+    value = re.sub(r"^DISTINCT\s+", "", value, flags=re.IGNORECASE)
+    match = re.match(
+        r"^(?:([a-zA-Z_][a-zA-Z0-9_]*)\.)?"
+        r"([a-zA-Z_][a-zA-Z0-9_]*)"
+        r"(?:\s+(?:AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?$",
+        value,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    return (match.group(1) or "").casefold(), match.group(2).casefold()
+
+
+def _missing_filer_id_message(sql: str) -> str | None:
+    span = _select_projection_span(sql)
+    if not span:
+        return None
+    selected = [
+        column
+        for expression in _split_sql_expressions(sql[span[0]:span[1]])
+        if (column := _direct_selected_column(expression)) is not None
+    ]
+    name_columns = [column for column in selected if column[1] in {"filer", "filer_name"}]
+    has_filer_id = any(column[1] == "filer_id" for column in selected)
+    if name_columns and not has_filer_id:
+        names = ", ".join(
+            f"{alias + '.' if alias else ''}{column}" for alias, column in name_columns
+        )
+        return (
+            "Filer-level results must include filer_id whenever they directly "
+            f"select a filer name ({names})."
+        )
+    return None
+
+
 def _contains_aggregate(expression: str) -> bool:
     names = "|".join(sorted(AGGREGATE_FUNCTIONS))
     return bool(
@@ -383,10 +443,77 @@ def _repair_filer_columns(sql: str, error: str) -> str | None:
     return repaired if changed else None
 
 
+def _repair_missing_filer_id(sql: str, error: str) -> str | None:
+    if "filer-level results must include filer_id" not in error.casefold():
+        return None
+    span = _select_projection_span(sql)
+    if not span:
+        return None
+    refs = _table_refs(sql)
+    alias_to_table = {alias: table for table, alias in refs}
+    expressions = _split_sql_expressions(sql[span[0]:span[1]])
+    source = None
+    for expression in expressions:
+        column = _direct_selected_column(expression)
+        if not column or column[1] not in {"filer", "filer_name"}:
+            continue
+        alias, name_column = column
+        table = alias_to_table.get(alias) if alias else None
+        if table in {"filers", "transactions"} and name_column == "filer":
+            source = (alias or table, name_column)
+            break
+        if table == "campaign_finance_penalties" and name_column == "filer_name":
+            source = (alias or table, name_column)
+            break
+    if source is None:
+        return None
+
+    qualifier, name_column = source
+    id_expression = f"{qualifier}.filer_id"
+    repaired = sql
+    group_replacements = []
+    for start, end in _group_by_spans(repaired):
+        group_value = repaired[start:end]
+        masked_group = _mask_sql_literals(group_value)
+        has_name = bool(
+            re.search(
+                rf"\b{re.escape(qualifier)}\.{re.escape(name_column)}\b",
+                masked_group,
+                re.IGNORECASE,
+            )
+        )
+        has_id = bool(
+            re.search(
+                rf"\b{re.escape(qualifier)}\.filer_id\b",
+                masked_group,
+                re.IGNORECASE,
+            )
+        )
+        if has_name and not has_id:
+            group_replacements.append((start, end, group_value.rstrip() + f", {id_expression} "))
+    for start, end, replacement in reversed(group_replacements):
+        repaired = repaired[:start] + replacement + repaired[end:]
+
+    span = _select_projection_span(repaired)
+    if not span:
+        return None
+    projection = repaired[span[0]:span[1]]
+    distinct = re.match(r"\s*DISTINCT\b", projection, re.IGNORECASE)
+    insert_at = span[0] + (distinct.end() if distinct else 0)
+    return (
+        repaired[:insert_at]
+        + f" {id_expression} AS filer_id,"
+        + repaired[insert_at:]
+    )
+
+
 def _known_error_repair(sql: str, error: str) -> str | None:
     filer_repair = _repair_filer_columns(sql, error)
     if filer_repair:
         return filer_repair
+    identifier_repair = _repair_missing_filer_id(sql, error)
+    if identifier_repair:
+        return identifier_repair
     if "aggregate functions are not allowed in the group by clause" in error.casefold():
         return _repair_aggregate_group_by(sql)
     return None
@@ -500,6 +627,9 @@ def _validate_sql(sql: str) -> Tuple[bool, str]:
             problems.append(f"{alias}.{column} is not approved for {table}")
     if problems:
         return False, "Unknown or non-approved column reference(s): " + "; ".join(sorted(set(problems)))
+    identifier_message = _missing_filer_id_message(cleaned)
+    if identifier_message:
+        return False, identifier_message
     return True, "SQL passed validation."
 
 
@@ -582,6 +712,8 @@ Use only the schema guide. Always include a numeric LIMIT of 500 or fewer.
 Prefer v_committee_money_edges for committee-to-committee movement so matching reports are not double-counted.
 When the user specifically asks for contributions, use Cash Contribution plus
 In-Kind Contribution rather than treating every money_in receipt as a contribution.
+Whenever a result row directly identifies a filer or committee, select filer_id
+as the first result column alongside the name and include it in GROUP BY when needed.
 Use only table aliases that are declared in FROM or JOIN. The filers table uses
 filer_id and filer, not committee_id or committee_name.
 GROUP BY must contain only non-aggregate grouping expressions. Never put SUM,
@@ -607,6 +739,8 @@ or explanation. It must be a single SELECT/WITH statement using only the schema
 guide and must include LIMIT 500 or fewer.
 Use only table aliases declared in FROM or JOIN and re-check every selected
 column against the schema guide.
+Whenever rows identify filers or committees by name, include filer_id as the
+first selected column and grouping key. Do not add filer_id to a global aggregate.
 GROUP BY must contain only non-aggregate grouping expressions. Never put an
 aggregate function such as SUM or COUNT in GROUP BY.
 

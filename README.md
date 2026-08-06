@@ -93,6 +93,12 @@ deterministic local repairs for a small set of unambiguous model mistakes, such
 as aggregate functions placed in `GROUP BY` and committee-style column names
 mistakenly used for the `filers` table.
 
+After a successful run, generated SQL and its validation status are displayed
+once above a data-only results table and are omitted from CSV exports. When each
+result row directly identifies a filer or committee, CFOR requires `filer_id`
+alongside the name; global aggregates that do not represent individual filers
+are not forced into filer-level grouping.
+
 ## Investigation workflow
 
 Pattern-result rows include a local save/review control. A saved lead records a stable finding ID, investigation name, human review label, notes, interest score, committee IDs, transaction IDs, dates, and explanation in `data/cfor_reviews.db`. This sidecar database is ignored by Git and can be relocated with `CFOR_REVIEWS_DB_PATH`.
