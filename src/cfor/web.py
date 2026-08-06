@@ -12,6 +12,8 @@ from urllib.parse import urlencode
 
 from flask import Flask, Response, redirect, render_template_string, request, url_for
 
+from cfor.module_help import get_module_help
+
 
 app = Flask(__name__)
 
@@ -259,6 +261,69 @@ BASE_CSS = """
   }
   button.secondary:hover { background: var(--panel); }
   .description { color: var(--muted); line-height: 1.35; }
+  .query-title-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 18px;
+    margin-top: 22px;
+  }
+  .query-title-row h2 { margin: 0 0 6px; }
+  .query-title-row p { margin: 0; max-width: 1000px; line-height: 1.45; }
+  .help-button { flex: 0 0 auto; gap: 6px; }
+  .help-button-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    font-size: 13px;
+    line-height: 1;
+  }
+  .help-dialog {
+    width: min(820px, calc(100vw - 32px));
+    max-height: min(86vh, 900px);
+    padding: 0;
+    color: var(--ink);
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: 0 18px 60px rgba(22, 36, 48, .28);
+  }
+  .help-dialog::backdrop { background: rgba(20, 30, 40, .48); }
+  .help-dialog-shell { display: flex; flex-direction: column; max-height: inherit; }
+  .help-dialog-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    padding: 20px 22px 15px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .help-dialog-header h2 { margin: 2px 0 0; font-size: 23px; }
+  .help-dialog-header .eyebrow { text-transform: uppercase; letter-spacing: .08em; }
+  .help-close { min-height: 34px; padding: 5px 10px; }
+  .help-dialog-body { padding: 18px 22px 22px; overflow-y: auto; }
+  .help-summary { margin: 0 0 20px; font-size: 17px; line-height: 1.5; }
+  .help-section { margin-top: 22px; }
+  .help-section h3 { margin: 0 0 8px; font-size: 18px; }
+  .help-section ul { margin: 7px 0 0; padding-left: 22px; }
+  .help-section li { margin: 6px 0; line-height: 1.45; }
+  .help-examples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .help-example {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px;
+    background: var(--panel);
+  }
+  .help-example h4 { margin: 0 0 9px; font-size: 16px; }
+  .help-example b { display: block; margin-top: 9px; }
+  .help-example ul { margin-top: 5px; }
+  .help-example p { margin: 5px 0 0; line-height: 1.45; }
+  .help-caution { border-left: 4px solid #d3a400; padding-left: 12px; }
   .note { color: var(--muted); }
   .row { margin: 10px 0; }
   .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -400,6 +465,9 @@ BASE_CSS = """
     .home-title-row { gap: 6px 12px; }
     .module-row { grid-template-columns: 1fr; gap: 6px; }
     .module-button { justify-content: center; }
+    .query-title-row { align-items: flex-start; flex-direction: column; gap: 10px; }
+    .help-examples { grid-template-columns: 1fr; }
+    .help-dialog-header, .help-dialog-body { padding-left: 16px; padding-right: 16px; }
   }
 """
 
@@ -642,8 +710,63 @@ QUERY_HTML = LAYOUT_START + """
 </form>
 
 <hr>
-<h2>{{ registry[qkey].META["name"] }}</h2>
-<p>{{ registry[qkey].META.get("description", "") }}</p>
+<div class="query-title-row">
+  <div>
+    <h2>{{ registry[qkey].META["name"] }}</h2>
+    <p>{{ registry[qkey].META.get("description", "") }}</p>
+  </div>
+  <button class="secondary help-button" type="button" id="module-help-button"
+          aria-haspopup="dialog" aria-controls="module-help-dialog"
+          onclick="openModuleHelp()">
+    <span class="help-button-icon" aria-hidden="true">?</span> Help
+  </button>
+</div>
+
+<dialog class="help-dialog" id="module-help-dialog" aria-labelledby="module-help-title">
+  <div class="help-dialog-shell">
+    <header class="help-dialog-header">
+      <div>
+        <div class="eyebrow">Module guide</div>
+        <h2 id="module-help-title">{{ registry[qkey].META["name"] }}</h2>
+      </div>
+      <button class="secondary help-close" type="button" onclick="closeModuleHelp()"
+              aria-label="Close module help">Close</button>
+    </header>
+    <div class="help-dialog-body">
+      <p class="help-summary">{{ module_help.summary }}</p>
+
+      <section class="help-section">
+        <h3>How it works</h3>
+        <ul>{% for item in module_help.how_it_works %}<li>{{ item }}</li>{% endfor %}</ul>
+      </section>
+
+      <section class="help-section">
+        <h3>What it can help you find</h3>
+        <ul>{% for item in module_help.useful_for %}<li>{{ item }}</li>{% endfor %}</ul>
+      </section>
+
+      <section class="help-section">
+        <h3>Examples to try</h3>
+        <div class="help-examples">
+          {% for example in module_help.examples %}
+            <article class="help-example">
+              <h4>{{ loop.index }}. {{ example.title }}</h4>
+              <b>Try these settings</b>
+              <ul>{% for setting in example.settings %}<li>{{ setting }}</li>{% endfor %}</ul>
+              <b>What to look for</b>
+              <p>{{ example.look_for }}</p>
+            </article>
+          {% endfor %}
+        </div>
+      </section>
+
+      <section class="help-section help-caution">
+        <h3>Tips and limitations</h3>
+        <ul>{% for item in module_help.tips %}<li>{{ item }}</li>{% endfor %}</ul>
+      </section>
+    </div>
+  </div>
+</dialog>
 
 <form method="post" action="{{ url_for('query_page', qkey=qkey) }}" onsubmit="return showRunningMessage(event, this);">
   <input type="hidden" name="qkey" value="{{ qkey }}">
@@ -683,6 +806,40 @@ QUERY_HTML = LAYOUT_START + """
 {% endif %}
 
 <script>
+  let moduleHelpTrigger = null;
+
+  function openModuleHelp() {
+    const dialog = document.getElementById("module-help-dialog");
+    moduleHelpTrigger = document.activeElement;
+    if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      dialog.setAttribute("open", "");
+    }
+  }
+
+  function closeModuleHelp() {
+    const dialog = document.getElementById("module-help-dialog");
+    if (typeof dialog.close === "function") {
+      dialog.close();
+    } else {
+      dialog.removeAttribute("open");
+      if (moduleHelpTrigger) moduleHelpTrigger.focus();
+    }
+  }
+
+  document.getElementById("module-help-dialog").addEventListener("close", function() {
+    if (moduleHelpTrigger) moduleHelpTrigger.focus();
+  });
+
+  document.addEventListener("keydown", function(event) {
+    const dialog = document.getElementById("module-help-dialog");
+    if (event.key === "Escape" && dialog.open) {
+      event.preventDefault();
+      closeModuleHelp();
+    }
+  });
+
   function showRunningMessage(event, form) {
     document.body.classList.add("is-running");
     const submitter = event.submitter;
@@ -761,6 +918,7 @@ def _render_query(qkey, form=None, headers=None, rows=None, error=None):
             headers=headers,
             rows=rows,
             error=error,
+            module_help=get_module_help(qkey, REGISTRY[qkey].META),
             trusted_html_columns=set(
                 REGISTRY[qkey].META.get("trusted_html_columns", [])
             ),

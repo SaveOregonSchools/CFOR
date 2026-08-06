@@ -1,4 +1,5 @@
 import importlib
+import html
 import sqlite3
 
 import pytest
@@ -55,10 +56,35 @@ def test_query_page_has_branding_footer_and_no_data_details(web) -> None:
     assert b"About the data" not in response.data
     assert b'action="/query/transactions_search"' in response.data
     assert b"Refresh Queries" not in response.data
+    assert b'id="module-help-button"' in response.data
+    assert b'aria-haspopup="dialog"' in response.data
+    assert b'id="module-help-dialog"' in response.data
+    assert b"How it works" in response.data
+    assert b"What it can help you find" in response.data
+    assert b"Examples to try" in response.data
+    assert b"Tips and limitations" in response.data
+    assert response.data.count(b'class="help-example"') >= 2
 
     html = response.get_data(as_text=True)
     assert html.index('class="home-link"') < html.index("<h1>")
     assert html.index("<h1>") < html.index('class="brand-link"')
+
+
+def test_every_query_module_has_complete_tailored_help(web) -> None:
+    from cfor.module_help import MODULE_HELP, validate_module_help
+
+    web.ensure_registry()
+    validate_module_help(web.REGISTRY)
+    assert set(web.REGISTRY) == set(MODULE_HELP)
+
+    client = web.app.test_client()
+    for key, module in web.REGISTRY.items():
+        response = client.get(f"/query/{key}")
+        assert response.status_code == 200
+        assert b'id="module-help-button"' in response.data
+        assert b'id="module-help-dialog"' in response.data
+        assert response.data.count(b'class="help-example"') >= 2
+        assert html.escape(module.META["name"]) in response.get_data(as_text=True)
 
 
 def test_select_redirects_to_bookmarkable_query_url(web) -> None:

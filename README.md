@@ -67,6 +67,14 @@ $env:CFOR_PORT = "5181"
 
 CFOR binds only to `127.0.0.1` by default. Set `CFOR_HOST` deliberately if the application needs to be reachable from another computer.
 
+## In-app module help
+
+Every query page has a **Help** button beside its title. The modal guide explains
+how that module works, the questions it is useful for, at least two example
+searches, and important interpretation limits. Help content is maintained in
+`src/cfor/module_help.py`, separately from query execution code, and is covered
+by a completeness test so a current module cannot silently lose its guide.
+
 ## Optional local Ollama search
 
 Copy `.env.example` to the ignored `.env` file and configure your local Ollama `/api/chat` endpoint(s) and model:
