@@ -1,0 +1,45 @@
+<dialog class="help-dialog" id="module-help-dialog" aria-labelledby="module-help-title">
+  <div class="help-dialog-shell">
+    <header class="help-dialog-header">
+      <div>
+        <div class="eyebrow">Module guide</div>
+        <h2 id="module-help-title">{{ module.META.name }}</h2>
+      </div>
+      <button class="secondary help-close" type="button" id="help-close"
+              aria-label="Close module help">Close</button>
+    </header>
+    <div class="help-dialog-body">
+      <p class="help-summary">{{ module_help.summary }}</p>
+
+      <section class="help-section">
+        <h3>How it works</h3>
+        <ul>{% for item in module_help.how_it_works %}<li>{{ item }}</li>{% endfor %}</ul>
+      </section>
+
+      <section class="help-section">
+        <h3>What it can help you find</h3>
+        <ul>{% for item in module_help.useful_for %}<li>{{ item }}</li>{% endfor %}</ul>
+      </section>
+
+      <section class="help-section">
+        <h3>Examples to try</h3>
+        <div class="help-examples">
+          {% for example in module_help.examples %}
+            <article class="help-example">
+              <h4>{{ loop.index }}. {{ example.title }}</h4>
+              <b>Try these settings</b>
+              <ul>{% for setting in example.settings %}<li>{{ setting }}</li>{% endfor %}</ul>
+              <b>What to look for</b>
+              <p>{{ example.look_for }}</p>
+            </article>
+          {% endfor %}
+        </div>
+      </section>
+
+      <section class="help-section help-caution">
+        <h3>Tips and limitations</h3>
+        <ul>{% for item in module_help.tips %}<li>{{ item }}</li>{% endfor %}</ul>
+      </section>
+    </div>
+  </div>
+</dialog>

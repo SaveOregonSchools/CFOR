@@ -101,7 +101,9 @@ def _load_reports(conn, start, end, tolerance, committee):
         clause = "AND (source_committee_id = ? OR target_committee_id = ?)"
         params.extend([committee, committee])
     return [dict(r) for r in conn.execute(f"""
-        SELECT e.*,
+        SELECT e.edge_id, e.transaction_id, e.transaction_date, e.amount, e.reporter_role,
+            e.source_committee_id, e.target_committee_id,
+            e.source_committee_name, e.target_committee_name,
             EXISTS(SELECT 1 FROM filers f WHERE f.filer_id = e.source_committee_id)
             AND EXISTS(SELECT 1 FROM filers f WHERE f.filer_id = e.target_committee_id)
             AS known_filers
@@ -121,8 +123,7 @@ def _reconcile(reports, start, end, tolerance):
         r["cents"] = Decimal(str(r["amount"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         r["key"] = (r["source_committee_id"], r["target_committee_id"], r["cents"])
         groups[(*r["key"], r["reporter_role"])].append(r)
-    for group in groups.values():
-        group.sort(key=lambda r: (r["day"], r["edge_id"]))
+    # _load_reports already orders by date and edge_id, including within each group.
     days = {key: [r["day"] for r in group] for key, group in groups.items()}
 
     def candidates(r):
@@ -174,7 +175,7 @@ def _reconcile(reports, start, end, tolerance):
         )
 
 
-def _query(form):
+def _iter_rows(form, preview_limit=None):
     start, end, tolerance, limit, committee, status = _options(form)
     conn = connect_ro()
     try:
@@ -182,18 +183,27 @@ def _query(form):
         reports = _load_reports(conn, start, end, tolerance, committee)
     finally:
         conn.close()
-    rows = []
+    # Build the complete candidate set before limiting any matched results.
+    remaining = min(limit, preview_limit) if preview_limit is not None else limit
     for result_status, row in _reconcile(reports, start, end, tolerance):
         if status == "all" or status == result_status:
-            rows.append(row)
-            if len(rows) == limit:
+            yield row
+            remaining -= 1
+            if not remaining:
                 break
-    return rows
+
+
+def _query(form):
+    return list(_iter_rows(form))
 
 
 def run(form):
     return HEADERS, _query(form)
 
 
+def preview(form, limit):
+    return HEADERS, list(_iter_rows(form, limit))
+
+
 def export_rows(form):
-    return _query(form)
+    return _iter_rows(form)

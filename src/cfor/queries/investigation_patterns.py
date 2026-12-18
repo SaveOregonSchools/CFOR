@@ -527,17 +527,10 @@ def _explanation(row: sqlite3.Row) -> str:
 
 
 def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options: dict) -> List[Tuple]:
-    all_edge_ids = [
-        row[key]
-        for row in raw_rows
-        for key in ("edge_1", "edge_2", "edge_3")
-        if row[key] is not None
-    ]
-    evidence = _evidence_ids(conn, all_edge_ids)
+    # Score every candidate, including its date-sensitive shared-person clue.
+    # Evidence IDs, penalties and review controls only serve the retained rows.
     people_cache: dict[tuple[str, ...], str] = {}
-    penalty_cache: dict[tuple[str, ...], str] = {}
-    formatted = []
-
+    ranked = []
     for row in raw_rows:
         committee_ids = [row["a_id"], row["b_id"]]
         if row["c_id"]:
@@ -549,6 +542,22 @@ def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options:
             row["last_date"],
             people_cache,
         )
+        interest_score = _score(row, bool(shared_people), options["max_days"])
+        a = _committee_label(row["a_name"], row["a_id"])
+        b = _committee_label(row["b_name"], row["b_id"])
+        ranked.append((interest_score, row, a, b, committee_ids, shared_people))
+    ranked.sort(key=lambda item: (-item[0], item[1]["first_date"], item[2], item[3]))
+    selected = ranked[: options["max_rows"]]
+    selected_edge_ids = [
+        candidate[1][key]
+        for candidate in selected
+        for key in ("edge_1", "edge_2", "edge_3")
+        if candidate[1][key] is not None
+    ]
+    evidence = _evidence_ids(conn, selected_edge_ids)
+    penalty_cache: dict[tuple[str, ...], str] = {}
+    formatted = []
+    for interest_score, row, a, b, committee_ids, shared_people in selected:
         edge_ids = [row["edge_1"], row["edge_2"], row["edge_3"]]
         transaction_ids = []
         for edge_id in edge_ids:
@@ -561,7 +570,6 @@ def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options:
         explanation = _explanation(row)
         transaction_id_text = ", ".join(transaction_ids)
         penalty_context = _penalty_context(conn, committee_ids, penalty_cache)
-        interest_score = _score(row, bool(shared_people), options["max_days"])
         payload = {
             "pattern_type": row["pattern_type"],
             "first_date": row["first_date"],
@@ -581,8 +589,8 @@ def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options:
                 row["first_date"],
                 row["last_date"],
                 row["elapsed_days"],
-                _committee_label(row["a_name"], row["a_id"]),
-                _committee_label(row["b_name"], row["b_id"]),
+                a,
+                b,
                 _committee_label(row["c_name"], row["c_id"]) if row["c_id"] else "",
                 f"{row['amount_1']:,.2f}",
                 f"{row['amount_2']:,.2f}",
@@ -598,8 +606,7 @@ def _format_rows(conn: sqlite3.Connection, raw_rows: list[sqlite3.Row], options:
             )
         )
 
-    formatted.sort(key=lambda item: (-item[0], item[2], item[5], item[6]))
-    return formatted[: options["max_rows"]]
+    return formatted
 
 
 def _query(form) -> List[Tuple]:

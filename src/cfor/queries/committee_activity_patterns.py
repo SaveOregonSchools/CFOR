@@ -504,11 +504,17 @@ def _explanation(finding: dict, focus_label: str) -> str:
 
 
 def _format(conn: sqlite3.Connection, findings: list[dict], options: dict) -> List[Tuple]:
+    if not findings:
+        return []
+    # Neither shared names nor penalties contribute to this detector's score.
+    # Rank all candidates before fetching this display-only context.
+    ranked = [(_score(finding, options["window_days"]), finding) for finding in findings]
+    ranked.sort(key=lambda item: (-item[0], item[1]["first_date"], item[1]["pattern_type"]))
     focus_id = options["committee_id"]
     focus_label = _committee_name(conn, focus_id)
     penalty_context = _penalty_context(conn, focus_id)
     output = []
-    for finding in findings:
+    for interest_score, finding in ranked[: options["max_rows"]]:
         counterparties = sorted(
             {
                 value
@@ -527,7 +533,6 @@ def _format(conn: sqlite3.Connection, findings: list[dict], options: dict) -> Li
         comparison = finding.get("comparison_period", "")
         change_ratio = finding.get("change_ratio")
         explanation = _explanation(finding, focus_label)
-        interest_score = _score(finding, options["window_days"])
         payload = {
             "pattern_type": finding["pattern_type"],
             "first_date": finding["first_date"],
@@ -562,8 +567,7 @@ def _format(conn: sqlite3.Connection, findings: list[dict], options: dict) -> Li
                 review_action,
             )
         )
-    output.sort(key=lambda row: (-row[0], row[2], row[1]))
-    return output[: options["max_rows"]]
+    return output
 
 
 def _query(form) -> List[Tuple]:

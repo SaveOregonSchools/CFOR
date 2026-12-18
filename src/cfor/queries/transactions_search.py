@@ -2,55 +2,25 @@
 # General transaction search for the Oregon Campaign Finance database.
 
 from typing import Iterable, List, Tuple, Optional
-from cfor.common import (
-    connect_ro,
-    html_escape,
-    normalize_name,
-    normalize_search_text,
-    parse_id_list,
-    transaction_source,
+
+from cfor.common import connect_ro, html_escape, normalize_search_text
+from cfor.queries._transaction_search import (
+    TRANSACTION_HEADERS,
+    add_contributor_filter,
+    add_filer_date_amount_filters,
+    like_predicate,
+    transaction_rows,
 )
+
 
 META = {
     "key": "transactions_search",
     "name": "Transaction Search",
-    "description": (
-        "Search Oregon campaign finance transactions by filer ID, filer name, contributor/payee, "
-        "date range, subtype, amount range, employer, occupation, state, city, ZIP, address parts, "
-        "committee transaction flag, out-of-state flag, and miscellaneous transaction flag."
-    ),
+    "description": "Search by filer, contributor or payee. Narrow the results by date, amount, location, employer, occupation or transaction type.",
     "supports_record_scope": True,
 }
 
-HEADERS = [
-    "tran_id",
-    "original_id",
-    "tran_status",
-    "tran_date_iso",
-    "filer_id",
-    "filer",
-    "contributor_payee",
-    "book_type",
-    "subtype",
-    "amount",
-    "aggregate_amount",
-    "transaction_direction",
-    "contributor_payee_committee_id",
-    "emp_name",
-    "occupation",
-    "city",
-    "state",
-    "zip5",
-    "addr_line1",
-    "addr_line2",
-    "purpose_codes",
-    "purpose_desc",
-    "filed_date_iso",
-    "source_line_number",
-    "source_process_status",
-    "is_deleted",
-    "is_complete",
-]
+HEADERS = TRANSACTION_HEADERS
 META["headers"] = HEADERS
 
 US_STATES = [
@@ -90,21 +60,6 @@ YESNO_ANY = [
     ("0", "No"),
 ]
 
-def fmt_int(value):
-    if value is None:
-        return value
-    try:
-        return f"{int(value):,}"
-    except Exception:
-        return value
-
-def fmt_money(value):
-    if value is None:
-        return value
-    try:
-        return f"{float(value):,.2f}"
-    except Exception:
-        return value
 
 def _select_options(values, selected):
     out = []
@@ -116,6 +71,7 @@ def _select_options(values, selected):
         sel = " selected" if str(value) == str(selected or "") else ""
         out.append(f'<option value="{html_escape(str(value))}"{sel}>{html_escape(str(label))}</option>')
     return "\n".join(out)
+
 
 def render_fields(form) -> str:
     f = form or {}
@@ -147,21 +103,21 @@ def render_fields(form) -> str:
     return f"""
     <div class="row" style="display:flex; gap:14px; flex-wrap:wrap;">
       <div style="flex:1 1 320px;">
-        <label><b>Filer ID(s)</b></label><br>
-        <textarea name="filer_ids" rows="3" placeholder="20410, 19763, 19050">{filer_ids}</textarea>
-        <div class="hint">Separate multiple IDs with commas, spaces, semicolons, or new lines.</div>
+        <label for="filer_ids"><b>Filer ID(s)</b></label><br>
+        <textarea id="filer_ids" name="filer_ids" rows="3" placeholder="20410, 19763, 19050">{filer_ids}</textarea>
+        <div class="hint">Separate IDs with spaces, commas, semicolons or new lines.</div>
       </div>
 
       <div style="flex:1 1 320px;">
-        <label><b>Filer name contains</b></label><br>
-        <input type="text" name="filer_name" value="{filer_name}" style="width:100%;">
-        <div class="hint">Uses normalized filer name search.</div>
+        <label for="filer_name"><b>Filer name contains</b></label><br>
+        <input type="text" id="filer_name" name="filer_name" value="{filer_name}" style="width:100%;">
+        <div class="hint">Capitalization and most punctuation are ignored.</div>
       </div>
 
       <div style="flex:1 1 320px;">
-        <label><b>Contributor / Payee contains</b></label><br>
-        <input type="text" name="contributor_payee" value="{contributor}" style="width:100%;">
-        <div class="hint">Uses normalized name/text search. Example: “Jeff Myers”.</div>
+        <label for="contributor_payee"><b>Contributor / Payee contains</b></label><br>
+        <input type="text" id="contributor_payee" name="contributor_payee" value="{contributor}" style="width:100%;">
+        <div class="hint">Enter all or part of a person or organization name.</div>
       </div>
     </div>
 
@@ -232,21 +188,6 @@ def render_fields(form) -> str:
     </div>
     """
 
-def _to_float(value) -> Optional[float]:
-    try:
-        if value is None or str(value).strip() == "":
-            return None
-        return float(value)
-    except Exception:
-        return None
-
-def _to_int(value, default=None) -> Optional[int]:
-    try:
-        if value is None or str(value).strip() == "":
-            return default
-        return int(value)
-    except Exception:
-        return default
 
 def _yn(value) -> Optional[int]:
     if value in ("1", 1, True):
@@ -255,57 +196,14 @@ def _yn(value) -> Optional[int]:
         return 0
     return None
 
-def _build_where(form):
+
+def _build_where(form, *, indexed=False):
     f = form or {}
     clauses = []
     params: List = []
 
-    filer_ids = parse_id_list(f.get("filer_ids", ""))
-    if filer_ids:
-        placeholders = ",".join("?" for _ in filer_ids)
-        clauses.append(f"FILER_ID IN ({placeholders})")
-        params.extend(filer_ids)
-
-    filer_name = normalize_search_text(f.get("filer_name", ""))
-    if filer_name:
-        clauses.append("filer_norm LIKE ?")
-        params.append(f"%{filer_name}%")
-
-    contributor_raw = f.get("contributor_payee", "")
-    contributor_name = normalize_name(contributor_raw)
-    contributor_text = normalize_search_text(contributor_raw)
-    if contributor_text:
-        # Search both the general normalized field and the name-normalized field.
-        clauses.append("(contributor_payee_norm LIKE ? OR contributor_payee_name_norm LIKE ?)")
-        params.extend([f"%{contributor_text}%", f"%{contributor_name or contributor_text}%"])
-
-    start_date = (f.get("start_date") or "").strip()
-    end_date = (f.get("end_date") or "").strip()
-    if start_date:
-        clauses.append("tran_date_iso >= ?")
-        params.append(start_date)
-    if end_date:
-        clauses.append("tran_date_iso <= ?")
-        params.append(end_date)
-
-    subtype = (f.get("subtype") or "").strip()
-    if subtype:
-        clauses.append("SUBTYPE = ?")
-        params.append(subtype)
-
-    direction = (f.get("direction") or "").strip()
-    if direction:
-        clauses.append("transaction_direction = ?")
-        params.append(direction)
-
-    min_amount = _to_float(f.get("min_amount"))
-    max_amount = _to_float(f.get("max_amount"))
-    if min_amount is not None:
-        clauses.append("amount_num >= ?")
-        params.append(min_amount)
-    if max_amount is not None:
-        clauses.append("amount_num <= ?")
-        params.append(max_amount)
+    add_filer_date_amount_filters(clauses, params, f)
+    add_contributor_filter(clauses, params, f, indexed)
 
     state = (f.get("state") or "").strip().upper()
     if state:
@@ -329,28 +227,21 @@ def _build_where(form):
 
     changed_transactions = _yn(f.get("changed_transactions"))
     if changed_transactions is not None:
-        if changed_transactions == 1:
-            clauses.append(f"""
-                ORIGINAL_ID IN (
-                    SELECT ORIGINAL_ID
-                    FROM transactions_all
-                    GROUP BY ORIGINAL_ID
-                    HAVING COUNT(*) > 1
-                )
-            """)
-        else:
-            clauses.append(f"""
-                ORIGINAL_ID IN (
-                    SELECT ORIGINAL_ID
-                    FROM transactions_all
-                    GROUP BY ORIGINAL_ID
-                    HAVING COUNT(*) = 1
-                )
-            """)
+        # Each scoped row is already one member of its full-history chain.
+        # Probe for a second indexed match instead of grouping the entire table.
+        # As with IN (GROUP BY ORIGINAL_ID), a NULL ID never passes either filter.
+        exists = "EXISTS" if changed_transactions else "NOT EXISTS"
+        clauses.append(f"""
+            ORIGINAL_ID IS NOT NULL AND {exists} (
+                SELECT 1 FROM transactions_all AS history
+                WHERE history.ORIGINAL_ID = transactions.ORIGINAL_ID
+                LIMIT 1 OFFSET 1
+            )
+        """)
 
     city = normalize_search_text(f.get("city", ""))
     if city:
-        clauses.append("city_norm LIKE ?")
+        clauses.append(like_predicate("city_norm", indexed))
         params.append(f"%{city}%")
 
     z = "".join(ch for ch in (f.get("zip5") or "") if ch.isdigit())[:5]
@@ -360,12 +251,12 @@ def _build_where(form):
 
     employer = normalize_search_text(f.get("employer", ""))
     if employer:
-        clauses.append("emp_name_norm LIKE ?")
+        clauses.append(like_predicate("emp_name_norm", indexed))
         params.append(f"%{employer}%")
 
     occupation = normalize_search_text(f.get("occupation", ""))
     if occupation:
-        clauses.append("occupation_norm LIKE ?")
+        clauses.append(like_predicate("occupation_norm", indexed))
         params.append(f"%{occupation}%")
 
     house_number = normalize_search_text(f.get("house_number", ""))
@@ -375,7 +266,7 @@ def _build_where(form):
 
     street_name = normalize_search_text(f.get("street_name", ""))
     if street_name:
-        clauses.append("addr_street_name LIKE ?")
+        clauses.append(like_predicate("addr_street_name", indexed))
         params.append(f"%{street_name}%")
 
     purpose = normalize_search_text(f.get("purpose", ""))
@@ -386,69 +277,18 @@ def _build_where(form):
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
     return where_sql, params
 
-_SQL_SELECT = """
-SELECT
-    TRAN_ID AS tran_id,
-    ORIGINAL_ID AS original_id,
-    TRAN_STATUS AS tran_status,
-    tran_date_iso,
-    FILER_ID AS filer_id,
-    FILER AS filer,
-    CONTRIBUTOR_PAYEE AS contributor_payee,
-    BOOK_TYPE AS book_type,
-    SUBTYPE AS subtype,
-    amount_num AS amount,
-    aggregate_amount_num AS aggregate_amount,
-    transaction_direction,
-    CONTRIBUTOR_PAYEE_COMMITTEE_ID AS contributor_payee_committee_id,
-    EMP_NAME AS emp_name,
-    OCCPTN_TXT AS occupation,
-    CITY AS city,
-    STATE AS state,
-    zip5,
-    ADDR_LINE1 AS addr_line1,
-    ADDR_LINE2 AS addr_line2,
-    PURPOSE_CODES AS purpose_codes,
-    PURP_DESC AS purpose_desc,
-    filed_date_iso,
-    source_line_number,
-    source_process_status,
-    is_deleted,
-    is_complete
-FROM {transaction_source} AS transactions
-"""
 
-def _query(form) -> List[Tuple]:
-    where_sql, params = _build_where(form)
-    max_rows = _to_int((form or {}).get("max_rows"), 5000) or 5000
-    max_rows = max(1, min(max_rows, 1048000))
+def _query(form, limit=None) -> List[Tuple]:
+    return list(transaction_rows(connect_ro, form, _build_where, limit))
 
-    sql = (
-        _SQL_SELECT.format(transaction_source=transaction_source(form))
-        + "\n"
-        + where_sql
-        + "\nORDER BY tran_date_iso DESC, amount_num DESC, TRAN_ID DESC\nLIMIT ?"
-    )
-    params = params + [max_rows]
-
-    conn = connect_ro()
-    rows = conn.execute(sql, params).fetchall()
-
-    formatted = []
-    for r in rows:
-        r = list(r)
-
-        # money columns
-        r[9] = fmt_money(r[9])
-        r[10] = fmt_money(r[10])
-
-        formatted.append(tuple(r))
-
-    return formatted
 
 def run(form):
-    rows = _query(form)
-    return HEADERS, rows
+    return HEADERS, _query(form)
+
+
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
+
 
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return transaction_rows(connect_ro, form, _build_where)

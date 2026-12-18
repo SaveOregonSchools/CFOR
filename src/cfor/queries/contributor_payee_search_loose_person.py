@@ -2,15 +2,15 @@
 # Search transactions by contributor/payee name.
 
 
-from typing import Iterable, List, Tuple, Optional
 import re
-from cfor.common import (
-    connect_ro,
-    html_escape,
-    normalize_name,
-    normalize_search_text,
-    parse_id_list,
-    transaction_source,
+from typing import Iterable, List, Tuple
+
+from cfor.common import connect_ro, html_escape, normalize_name, normalize_search_text
+from cfor.queries._transaction_search import (
+    TRANSACTION_HEADERS,
+    add_filer_date_amount_filters,
+    like_predicate,
+    transaction_rows,
 )
 
 US_STATES = ["","AL","AK","AZ","AR","CA","CO","CT","DE","DC","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY"]
@@ -21,23 +21,6 @@ DIRECTIONS = [("", "(Any)"), ("money_in", "Money in / contributions / receipts")
 
 SEARCH_TYPES = [("contains","Contains"),("starts_with","Starts with"),("ends_with","Ends with"),("exact","Exact match")]
 
-YESNO_ANY = [("", "(Any)"), ("1", "Yes"), ("0", "No")]
-
-def fmt_int(value):
-    if value is None:
-        return value
-    try:
-        return f"{int(value):,}"
-    except Exception:
-        return value
-
-def fmt_money(value):
-    if value is None:
-        return value
-    try:
-        return f"{float(value):,.2f}"
-    except Exception:
-        return value
 
 def _select_options(values, selected):
     out = []
@@ -50,28 +33,6 @@ def _select_options(values, selected):
         out.append(f'<option value="{html_escape(str(value))}"{sel}>{html_escape(str(label))}</option>')
     return "\n".join(out)
 
-def _to_float(value):
-    try:
-        if value is None or str(value).strip() == "":
-            return None
-        return float(value)
-    except Exception:
-        return None
-
-def _to_int(value, default=None):
-    try:
-        if value is None or str(value).strip() == "":
-            return default
-        return int(value)
-    except Exception:
-        return default
-
-def _yn(value):
-    if value in ("1", 1, True):
-        return 1
-    if value in ("0", 0, False):
-        return 0
-    return None
 
 def _like_pattern(search_text, search_type):
     if search_type == "starts_with":
@@ -81,10 +42,6 @@ def _like_pattern(search_text, search_type):
     if search_type == "exact":
         return search_text
     return f"%{search_text}%"
-
-def _search_predicate(column, search_type):
-    return f"{column} = ?" if search_type == "exact" else f"{column} LIKE ?"
-
 
 
 def _split_search_terms(text):
@@ -111,6 +68,7 @@ def _split_search_terms(text):
         out.append(p)
 
     return out
+
 
 def _loose_person_parts(name):
     """
@@ -145,6 +103,7 @@ def _loose_person_parts(name):
 
     return norm, first_last, meaningful_tokens
 
+
 def _loose_person_clause_for_term(term):
     """
     Returns SQL and params for broad person matching against contributor/payee fields.
@@ -177,99 +136,24 @@ def _loose_person_clause_for_term(term):
 
     return "(" + " OR ".join(subclauses) + ")", params
 
-def _add_filer_date_amount_filters(clauses, params, f, alias=""):
-    p = f"{alias}." if alias else ""
 
-    filer_ids = parse_id_list(f.get("filer_ids", ""))
-    if filer_ids:
-        placeholders = ",".join("?" for _ in filer_ids)
-        clauses.append(f"{p}FILER_ID IN ({placeholders})")
-        params.extend(filer_ids)
+def _loose_candidate_patterns(terms):
+    """Choose one token required by every alternative for each pasted name."""
+    patterns = []
+    for term in terms:
+        norm, first_last, tokens = _loose_person_parts(term)
+        required = set(norm.split())
+        if first_last:
+            required.intersection_update(first_last.split())
+        if len(tokens) >= 2:
+            required.intersection_update(tokens)
+        token = max(required, key=lambda t: (len(t), t), default="")
+        if len(token) < 3:
+            # Short or missing shared tokens cannot narrow the search reliably.
+            return []
+        patterns.append(f"%{token}%")
+    return list(dict.fromkeys(patterns))
 
-    filer_name = normalize_search_text(f.get("filer_name", ""))
-    if filer_name:
-        clauses.append(f"{p}filer_norm LIKE ?")
-        params.append(f"%{filer_name}%")
-
-    start_date = (f.get("start_date") or "").strip()
-    end_date = (f.get("end_date") or "").strip()
-    if start_date:
-        clauses.append(f"{p}tran_date_iso >= ?")
-        params.append(start_date)
-    if end_date:
-        clauses.append(f"{p}tran_date_iso <= ?")
-        params.append(end_date)
-
-    subtype = (f.get("subtype") or "").strip()
-    if subtype:
-        clauses.append(f"{p}SUBTYPE = ?")
-        params.append(subtype)
-
-    direction = (f.get("direction") or "").strip()
-    if direction:
-        clauses.append(f"{p}transaction_direction = ?")
-        params.append(direction)
-
-    min_amount = _to_float(f.get("min_amount"))
-    max_amount = _to_float(f.get("max_amount"))
-    if min_amount is not None:
-        clauses.append(f"{p}amount_num >= ?")
-        params.append(min_amount)
-    if max_amount is not None:
-        clauses.append(f"{p}amount_num <= ?")
-        params.append(max_amount)
-
-    return clauses, params
-
-TRANSACTION_HEADERS = [
-    "tran_id","original_id","tran_status","tran_date_iso","filer_id","filer",
-    "contributor_payee","book_type","subtype","amount","aggregate_amount",
-    "transaction_direction","contributor_payee_committee_id","emp_name",
-    "occupation","city","state","zip5","addr_line1","addr_line2",
-    "purpose_codes","purpose_desc","filed_date_iso","source_line_number",
-    "source_process_status","is_deleted","is_complete"
-]
-
-SQL_TRANSACTION_SELECT = """
-SELECT
-    TRAN_ID AS tran_id,
-    ORIGINAL_ID AS original_id,
-    TRAN_STATUS AS tran_status,
-    tran_date_iso,
-    FILER_ID AS filer_id,
-    FILER AS filer,
-    CONTRIBUTOR_PAYEE AS contributor_payee,
-    BOOK_TYPE AS book_type,
-    SUBTYPE AS subtype,
-    amount_num AS amount,
-    aggregate_amount_num AS aggregate_amount,
-    transaction_direction,
-    CONTRIBUTOR_PAYEE_COMMITTEE_ID AS contributor_payee_committee_id,
-    EMP_NAME AS emp_name,
-    OCCPTN_TXT AS occupation,
-    CITY AS city,
-    STATE AS state,
-    zip5,
-    ADDR_LINE1 AS addr_line1,
-    ADDR_LINE2 AS addr_line2,
-    PURPOSE_CODES AS purpose_codes,
-    PURP_DESC AS purpose_desc,
-    filed_date_iso,
-    source_line_number,
-    source_process_status,
-    is_deleted,
-    is_complete
-FROM {transaction_source}
-"""
-
-def _format_transaction_rows(rows):
-    formatted = []
-    for r in rows:
-        r = list(r)
-        r[9] = fmt_money(r[9])
-        r[10] = fmt_money(r[10])
-        formatted.append(tuple(r))
-    return formatted
 
 META = {
     "key": "contributor_payee_search",
@@ -286,6 +170,7 @@ NAME_MODES = [
     ("name", "Normalized person/name"),
     ("loose_person", "Loose person match: first/last + tokens"),
 ]
+
 
 def render_fields(form) -> str:
     f = form or {}
@@ -318,8 +203,8 @@ def render_fields(form) -> str:
     </div>
 
     <div class="row" style="display:flex; gap:14px; flex-wrap:wrap;">
-      <div style="flex:1 1 260px;"><label><b>Filer ID(s)</b></label><br>
-        <textarea name="filer_ids" rows="2" placeholder="20410, 19763, 19050">{filer_ids}</textarea>
+      <div style="flex:1 1 260px;"><label for="filer_ids"><b>Filer ID(s)</b></label><br>
+        <textarea id="filer_ids" name="filer_ids" rows="2" placeholder="20410, 19763, 19050">{filer_ids}</textarea>
       </div>
       <label style="flex:1 1 260px;">Filer name contains<br><input type="text" name="filer_name" value="{filer_name}" style="width:100%;"></label>
       <label>Start date<br><input type="date" name="start_date" value="{start_date}"></label>
@@ -342,7 +227,8 @@ def render_fields(form) -> str:
     </div>
     """
 
-def _query(form) -> List[Tuple]:
+
+def _build_where(form, *, indexed=False):
     f = form or {}
     clauses = []
     params: List = []
@@ -354,42 +240,41 @@ def _query(form) -> List[Tuple]:
 
     if terms:
         name_clauses = []
-
-        for term in terms:
-            text_norm = normalize_search_text(term)
-            name_norm = normalize_name(term)
-
-            if not text_norm:
-                continue
-
-            if name_mode == "loose_person":
+        if name_mode == "loose_person":
+            # Restrict candidate rows via the two covering indexes first.
+            # The original full expression still decides every match.
+            patterns = _loose_candidate_patterns(terms) if indexed else []
+            if patterns:
+                clauses.append(
+                    f"({like_predicate('contributor_payee_norm', indexed, len(patterns))} OR "
+                    f"{like_predicate('contributor_payee_name_norm', indexed, len(patterns))})"
+                )
+                params.extend(patterns * 2)
+            for term in terms:
                 loose_sql, loose_params = _loose_person_clause_for_term(term)
                 if loose_sql:
                     name_clauses.append(loose_sql)
                     params.extend(loose_params)
-
-            elif name_mode == "text":
-                name_clauses.append(_search_predicate("contributor_payee_norm", search_type))
-                params.append(_like_pattern(text_norm, search_type))
-
-            elif name_mode == "name":
-                name_clauses.append(_search_predicate("contributor_payee_name_norm", search_type))
-                params.append(_like_pattern(name_norm or text_norm, search_type))
-
-            else:
-                name_clauses.append(
-                    f"({_search_predicate('contributor_payee_norm', search_type)} "
-                    f"OR {_search_predicate('contributor_payee_name_norm', search_type)})"
-                )
-                params.extend([
-                    _like_pattern(text_norm, search_type),
-                    _like_pattern(name_norm or text_norm, search_type),
-                ])
+        else:
+            # Group by column so each normalized index is visited only once,
+            # regardless of how many search terms the user pasted.
+            texts = [normalize_search_text(term) for term in terms]
+            columns = {}
+            if name_mode != "name":
+                columns["contributor_payee_norm"] = texts
+            if name_mode != "text":
+                columns["contributor_payee_name_norm"] = [normalize_name(text) or text for text in texts]
+            for column, values in columns.items():
+                if search_type == "exact":
+                    name_clauses.append(f"{column} IN (" + ",".join("?" for _ in values) + ")")
+                else:
+                    name_clauses.append(like_predicate(column, indexed, len(values)))
+                params.extend(_like_pattern(value, search_type) for value in values)
 
         if name_clauses:
             clauses.append("(" + " OR ".join(name_clauses) + ")")
 
-    _add_filer_date_amount_filters(clauses, params, f)
+    add_filer_date_amount_filters(clauses, params, f)
 
     state = (f.get("state") or "").strip().upper()
     if state:
@@ -398,7 +283,7 @@ def _query(form) -> List[Tuple]:
 
     city = normalize_search_text(f.get("city", ""))
     if city:
-        clauses.append("city_norm LIKE ?")
+        clauses.append(like_predicate("city_norm", indexed))
         params.append(f"%{city}%")
 
     z = "".join(ch for ch in (f.get("zip5") or "") if ch.isdigit())[:5]
@@ -408,30 +293,29 @@ def _query(form) -> List[Tuple]:
 
     employer = normalize_search_text(f.get("employer", ""))
     if employer:
-        clauses.append("emp_name_norm LIKE ?")
+        clauses.append(like_predicate("emp_name_norm", indexed))
         params.append(f"%{employer}%")
 
     occupation = normalize_search_text(f.get("occupation", ""))
     if occupation:
-        clauses.append("occupation_norm LIKE ?")
+        clauses.append(like_predicate("occupation_norm", indexed))
         params.append(f"%{occupation}%")
 
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
-    max_rows = max(1, min(_to_int(f.get("max_rows"), 5000) or 5000, 1048000))
+    return where_sql, params
 
-    sql = (
-        SQL_TRANSACTION_SELECT.format(transaction_source=transaction_source(f))
-        + "\n"
-        + where_sql
-        + "\nORDER BY tran_date_iso DESC, amount_num DESC, TRAN_ID DESC\nLIMIT ?"
-    )
-    params.append(max_rows)
 
-    conn = connect_ro()
-    return _format_transaction_rows(conn.execute(sql, params).fetchall())
+def _query(form, limit=None) -> List[Tuple]:
+    return list(transaction_rows(connect_ro, form, _build_where, limit))
+
 
 def run(form):
     return HEADERS, _query(form)
 
+
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
+
+
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return transaction_rows(connect_ro, form, _build_where)

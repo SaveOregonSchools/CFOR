@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import Iterable, List, Tuple
 
+from flask import has_request_context, url_for
+
 from cfor.common import html_escape
-from cfor.review_store import REVIEW_LABELS, connect_reviews, investigation_key
+from cfor.review_store import REVIEW_LABELS, investigation_key, review_connection
 
 
 META = {
@@ -90,7 +92,7 @@ def _to_int(value, default=1000) -> int:
     return max(1, min(parsed, 10000))
 
 
-def _query(form) -> List[Tuple]:
+def _iter_rows(form, limit=None):
     f = form or {}
     clauses: list[str] = []
     params: list[object] = []
@@ -111,9 +113,10 @@ def _query(form) -> List[Tuple]:
         params.extend([f"%{evidence_id}%", f"%{evidence_id}%"])
 
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
-    params.append(_to_int(f.get("max_rows")))
-    with connect_reviews() as conn:
-        rows = conn.execute(
+    max_rows = _to_int(f.get("max_rows"))
+    params.append(min(limit, max_rows) if limit is not None else max_rows)
+    with review_connection() as conn:
+        yield from conn.execute(
             f"""
             SELECT
                 finding_id,
@@ -139,14 +142,18 @@ def _query(form) -> List[Tuple]:
             LIMIT ?
             """,
             params,
-        ).fetchall()
+        )
+
+
+def _query(form, limit=None) -> List[Tuple]:
     output = []
-    for row in rows:
+    for row in _iter_rows(form, limit):
         values = list(row)
         name = str(row[1] or "Unfiled")
         key = investigation_key(name)
+        href = url_for("investigation_case", key=key) if has_request_context() else f"/investigations/{key}"
         values.append(
-            f'<a class="module-button" href="/investigations/{html_escape(key)}">'
+            f'<a class="module-button" href="{html_escape(href)}">'
             f'Open {html_escape(name)}</a>'
         )
         output.append(tuple(values))
@@ -157,8 +164,13 @@ def run(form):
     return HEADERS, _query(form)
 
 
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
+
+
 def export_rows(form) -> Iterable[Tuple]:
-    return [row[:-1] for row in _query(form)]
+    for row in _iter_rows(form):
+        yield tuple(row)
 
 
 def export_headers(form):

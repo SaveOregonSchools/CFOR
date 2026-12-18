@@ -166,6 +166,8 @@ MODULE_HELP = {
         "order, using filer, violation, status, date, year, and amount filters.",
         [
             "The module searches the separately imported Oregon Open Data penalty table.",
+            "Each case appears once under its reported name. Searches also match other "
+            "recorded names for the same filer ID. Transaction counts and dates cover all those names.",
             "Final-order dates describe the enforcement record; they are not the "
             "dates of the underlying campaign-finance transactions.",
             "Status and penalty amount should always be read together with the violation text.",

@@ -279,9 +279,6 @@ def test_generated_query_uses_local_repair_before_model_retry(
         "_generate",
         lambda question, model, record_scope="default": ("ok", bad_sql),
     )
-    ask_database._LAST_KEY = None
-    ask_database._LAST_HEADERS = None
-    ask_database._LAST_ROWS = None
     form = {
         "sql_mode": "generate",
         "question": "What were the top committees?",

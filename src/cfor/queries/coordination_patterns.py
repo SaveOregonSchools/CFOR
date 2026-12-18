@@ -6,6 +6,7 @@ import math
 import re
 import sqlite3
 from datetime import date
+from functools import cache
 from typing import Iterable, List, Tuple
 
 from cfor.common import connect_ro, html_escape, parse_id_list
@@ -480,8 +481,10 @@ def _explanation(row: dict, a: str, b: str, others: list[str]) -> str:
 
 
 def _format(conn: sqlite3.Connection, raw_rows: list[dict], options: dict) -> List[Tuple]:
-    focus_label = _committee_label(conn, options["focus_id"])
-    output = []
+    if not raw_rows:
+        return []
+    # Shared names can change a score. Labels and penalty totals cannot.
+    ranked = []
     for row in raw_rows:
         other_ids = sorted(
             {value for value in (row.get("other_committee_ids") or "").split(",") if value}
@@ -491,15 +494,23 @@ def _format(conn: sqlite3.Connection, raw_rows: list[dict], options: dict) -> Li
             for value in [row.get("committee_a_id"), row.get("committee_b_id"), *other_ids]
             if value
         ]
-        a = _committee_label(conn, row.get("committee_a_id"), row.get("committee_a_name"))
-        b = _committee_label(conn, row.get("committee_b_id"), row.get("committee_b_name"))
-        other_labels = [_committee_label(conn, value) for value in other_ids]
         shared = _shared_people(
             conn, committee_ids, row["first_date"], row["last_date"]
         )
+        interest_score = _score(row, bool(shared), options["window_days"])
+        ranked.append((interest_score, row, shared, committee_ids, other_ids))
+    ranked.sort(key=lambda item: (-item[0], item[1]["first_date"], item[1]["pattern_type"]))
+
+    # Scope this cache to one result so database replacements need no invalidation.
+    label = cache(_committee_label)
+    focus_label = label(conn, options["focus_id"])
+    output = []
+    for interest_score, row, shared, committee_ids, other_ids in ranked[: options["max_rows"]]:
+        a = label(conn, row.get("committee_a_id"), row.get("committee_a_name"))
+        b = label(conn, row.get("committee_b_id"), row.get("committee_b_name"))
+        other_labels = [label(conn, value) for value in other_ids]
         penalty_context = _penalty_context(conn, committee_ids)
         explanation = _explanation(row, a, b, other_labels)
-        interest_score = _score(row, bool(shared), options["window_days"])
         payload = {
             "pattern_type": row["pattern_type"],
             "first_date": row["first_date"],
@@ -533,8 +544,7 @@ def _format(conn: sqlite3.Connection, raw_rows: list[dict], options: dict) -> Li
                 action,
             )
         )
-    output.sort(key=lambda value: (-value[0], value[2], value[1]))
-    return output[: options["max_rows"]]
+    return output
 
 
 def _query(form) -> List[Tuple]:

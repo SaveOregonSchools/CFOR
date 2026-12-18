@@ -6,8 +6,11 @@ import hashlib
 import json
 import os
 import sqlite3
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Iterable
+
+from flask import has_request_context, url_for
 
 from cfor.common import PROJECT_ROOT, html_escape
 
@@ -35,8 +38,19 @@ def connect_reviews() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
-    _initialize(conn)
+    try:
+        _initialize(conn)
+    except Exception:
+        conn.close()
+        raise
     return conn
+
+
+@contextmanager
+def review_connection():
+    """Commit or roll back the transaction, then release the file handle."""
+    with closing(connect_reviews()) as conn, conn:
+        yield conn
 
 
 def _initialize(conn: sqlite3.Connection) -> None:
@@ -102,7 +116,8 @@ def _initialize(conn: sqlite3.Connection) -> None:
     existing_investigations = {
         row[0]
         for row in conn.execute(
-            "SELECT DISTINCT investigation_name FROM finding_reviews"
+            """SELECT DISTINCT investigation_name FROM finding_reviews
+               EXCEPT SELECT name FROM investigations"""
         ).fetchall()
         if row[0]
     }
@@ -203,7 +218,7 @@ def save_finding_review(
     investigation_name = (investigation_name or "Unfiled").strip()[:120] or "Unfiled"
     notes = (notes or "").strip()[:4000]
 
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         _ensure_investigation(conn, investigation_name)
         conn.execute(
             """
@@ -256,7 +271,7 @@ def save_finding_review(
 
 
 def create_investigation(name: str, summary: str = "") -> str:
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         return _ensure_investigation(conn, name, summary, "open")
 
 
@@ -268,7 +283,7 @@ def update_investigation(
     status: str,
 ) -> str:
     cleaned_name = (name or "Unfiled").strip()[:120] or "Unfiled"
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         current = conn.execute(
             "SELECT name FROM investigations WHERE investigation_key = ?", (key,)
         ).fetchone()
@@ -301,7 +316,7 @@ def update_finding_review(
     if review_label not in REVIEW_LABELS:
         raise ValueError("Unknown review label.")
     cleaned_name = (investigation_name or "Unfiled").strip()[:120] or "Unfiled"
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         _ensure_investigation(conn, cleaned_name)
         cursor = conn.execute(
             """
@@ -326,7 +341,7 @@ def update_finding_review(
 
 
 def store_ai_summary(finding_id: str, summary: str, model: str) -> None:
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         cursor = conn.execute(
             """
             UPDATE finding_reviews
@@ -342,21 +357,21 @@ def store_ai_summary(finding_id: str, summary: str, model: str) -> None:
 
 
 def get_finding(finding_id: str) -> sqlite3.Row | None:
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         return conn.execute(
             "SELECT * FROM finding_reviews WHERE finding_id = ?", (finding_id,)
         ).fetchone()
 
 
 def get_investigation(key: str) -> sqlite3.Row | None:
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         return conn.execute(
             "SELECT * FROM investigations WHERE investigation_key = ?", (key,)
         ).fetchone()
 
 
 def findings_for_investigation(key: str) -> list[sqlite3.Row]:
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         investigation = conn.execute(
             "SELECT name FROM investigations WHERE investigation_key = ?", (key,)
         ).fetchone()
@@ -373,7 +388,7 @@ def findings_for_investigation(key: str) -> list[sqlite3.Row]:
 
 
 def list_investigations() -> list[sqlite3.Row]:
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         return conn.execute(
             """
             SELECT
@@ -402,7 +417,7 @@ def list_investigations() -> list[sqlite3.Row]:
 
 
 def feedback_summary() -> list[sqlite3.Row]:
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         return conn.execute(
             """
             SELECT
@@ -427,7 +442,7 @@ def excluded_finding_ids(finding_ids: Iterable[str]) -> set[str]:
     if not values:
         return set()
     placeholders = ",".join("?" for _ in values)
-    with connect_reviews() as conn:
+    with review_connection() as conn:
         rows = conn.execute(
             f"""
             SELECT finding_id FROM finding_reviews
@@ -450,8 +465,9 @@ def review_action_html(source_module: str, payload: dict) -> tuple[str, str]:
         f'<option value="{html_escape(value)}">{html_escape(label)}</option>'
         for value, label in REVIEW_LABELS.items()
     )
+    action = url_for("save_review") if has_request_context() else "/reviews/save"
     return finding_id, f"""
-      <form class="review-form" method="post" action="/reviews/save">
+      <form class="review-form" method="post" action="{html_escape(action)}">
         <input type="hidden" name="finding_id" value="{html_escape(finding_id)}">
         <input type="hidden" name="source_module" value="{html_escape(source_module)}">
         <input type="hidden" name="finding_json" value="{html_escape(finding_json)}">

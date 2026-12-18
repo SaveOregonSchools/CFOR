@@ -147,7 +147,8 @@ reviewed row-context correction.
 
 ### `filers` (`f`)
 
-One summary row per ORESTAR filer ID.
+One summary row per combination of ORESTAR filer ID and recorded name.
+An ID can have multiple names. Use COUNT(DISTINCT f.filer_id) to count IDs.
 
 - `filer_id`, `filer`, `filer_norm`, `transaction_count`
 - `first_tran_date`, `last_tran_date`, `total_money_in`, `total_money_out`
@@ -228,7 +229,9 @@ One normalized purpose-code row per transaction code.
 
 ## Query patterns
 
-- Join penalty notices to filers or transactions with `filer_id`.
+- For penalty cases use `p.case_number` and the name from the notice.
+  Joining `filers` directly by `filer_id` can duplicate transactions or penalties.
+  Use EXISTS for name filters or group the summaries by ID before joining.
 - Use only aliases declared in `FROM` or `JOIN`. The `filers` table has
   `filer_id` and `filer`; it does not have `committee_id` or `committee_name`.
 - Join `purpose_codes.source_record_id` to a transaction scope's

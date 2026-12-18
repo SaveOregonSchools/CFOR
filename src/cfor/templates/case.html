@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="toolbar page-title">
+  <div>
+    <div class="eyebrow"><a href="{{ url_for('investigations') }}">Investigation Dashboard</a> / {{ case.investigation.status }}</div>
+    <h1>{{ case.investigation.name }}</h1>
+    <p class="note">{{ case.investigation.summary or 'No scope note yet.' }}</p>
+  </div>
+  <div class="toolbar">
+    <a class="button-link" href="{{ url_for('investigation_evidence', key=case.investigation.investigation_key) }}">Evidence CSV</a>
+    <a class="button-link" href="{{ url_for('investigation_report', key=case.investigation.investigation_key) }}">Printable report</a>
+  </div>
+</div>
+{% if request.args.get('saved') %}<p class="success">Changes saved.</p>{% endif %}
+{% if request.args.get('created') %}<p class="success">Investigation created.</p>{% endif %}
+{% if request.args.get('error') %}<div class="err">{{ request.args.get('error') }}</div>{% endif %}
+
+<div class="stats-row">
+  <div class="stat-card"><b>{{ case.active_findings }}</b><span>active findings</span></div>
+  <div class="stat-card"><b>{{ case.excluded_findings }}</b><span>excluded findings</span></div>
+  <div class="stat-card"><b>{{ case.transactions|length }}</b><span>evidence rows</span></div>
+  <div class="stat-card"><b>${{ "{:,.2f}".format(case.total_amount) }}</b><span>attached transaction value</span></div>
+  <div class="stat-card"><b>{{ case.penalties|length }}</b><span>penalty records</span></div>
+</div>
+
+<div class="split-view">
+  <section class="panel">
+    <h3>Case details</h3>
+    <form method="post" action="{{ url_for('update_investigation_route', key=case.investigation.investigation_key) }}" class="case-form">
+      <label>Name<input type="text" name="name" maxlength="120" required value="{{ case.investigation.name }}"></label>
+      <label>Status<select name="status">{% for status in ['open','paused','closed'] %}<option value="{{ status }}" {% if case.investigation.status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}</select></label>
+      <label>Scope or working question<textarea name="summary" rows="5" maxlength="4000">{{ case.investigation.summary or '' }}</textarea></label>
+      <div><button type="submit">Save case</button></div>
+    </form>
+  </section>
+  <section class="panel">
+    <h3>Attached money movement</h3>
+    <p class="hint">Arrows show direction. Line width represents the total value of attached evidence, not all transactions involving a committee.</p>
+    {{ case.network_svg | safe }}
+  </section>
+</div>
+
+<section class="panel">
+  <h3>Timeline</h3>
+  {% if case.timeline %}<div class="table-scroll" tabindex="0"><table>
+    <thead><tr><th>Date</th><th>Event</th><th>ID</th><th>Description</th><th>Amount</th><th>Detail</th></tr></thead>
+    <tbody>{% for row in case.timeline %}<tr><td>{{ row.date }}</td><td>{{ row.event_type }}</td><td>{{ row.identifier }}</td><td>{{ row.description }}</td><td>${{ "{:,.2f}".format(row.amount) }}</td><td>{{ row.detail }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% else %}<p class="note">No transaction or penalty evidence is attached yet.</p>{% endif %}
+</section>
+
+<section aria-labelledby="findings-heading">
+  <h2 id="findings-heading">Findings</h2>
+  {% for finding in case.findings %}
+    <article class="finding-card {% if finding.excluded %}is-excluded{% endif %}">
+      <div class="eyebrow"><span class="label-pill">{{ finding.review_label }}</span> &middot; {{ finding.source_module }} &middot; score {{ finding.interest_score if finding.interest_score is not none else 'not scored' }}</div>
+      <h3>{{ finding.pattern_type }}</h3>
+      <p class="finding-details">{{ finding.explanation }}</p>
+      <p class="case-meta">Dates: {{ finding.first_date }} through {{ finding.last_date }}<br>Committees: {{ finding.committee_ids }}<br>Transactions: {{ finding.transaction_ids or 'None attached' }}</p>
+      <form method="post" action="{{ url_for('update_review_route', finding_id=finding.finding_id) }}" class="case-form">
+        <input type="hidden" name="investigation_name" value="{{ case.investigation.name }}">
+        <label>Review label<select name="review_label">{% for value, label in review_labels.items() %}<option value="{{ value }}" {% if finding.review_label == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+        <label>Investigator notes<textarea name="notes" rows="3" maxlength="4000">{{ finding.notes or '' }}</textarea></label>
+        <label><span><input type="checkbox" name="excluded" value="1" {% if finding.excluded %}checked{% endif %}> Exclude this exact finding from future detector results</span></label>
+        <label>Exclusion reason<input type="text" name="exclusion_reason" maxlength="1000" value="{{ finding.exclusion_reason or '' }}" placeholder="Why should this exact result be suppressed?"></label>
+        <div><button type="submit">Save review</button></div>
+      </form>
+      {% if finding.ai_summary %}<h4>Local AI evidence brief</h4><div class="ai-brief">{{ finding.ai_summary }}</div><p class="case-meta">Model: {{ finding.ai_model }} &middot; generated {{ finding.ai_generated_at }}</p>{% endif %}
+      <form method="post" action="{{ url_for('ai_brief_route', finding_id=finding.finding_id) }}" style="margin-top:10px;">
+        <button type="submit" class="secondary">{{ 'Regenerate' if finding.ai_summary else 'Generate' }} local AI evidence brief</button>
+      </form>
+    </article>
+  {% else %}<p class="note">This investigation has no saved findings yet.</p>{% endfor %}
+</section>
+{% endblock %}

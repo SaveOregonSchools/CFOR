@@ -72,13 +72,12 @@ def test_transaction_search_formats_both_money_columns(monkeypatch) -> None:
     raw_row[10] = 1500
     raw_row[11] = "money_in"
 
-    class FakeResult:
-        def fetchall(self):
-            return [tuple(raw_row)]
-
     class FakeConnection:
         def execute(self, _sql, _params):
-            return FakeResult()
+            return iter([tuple(raw_row)])
+
+        def close(self):
+            pass
 
     monkeypatch.setattr(transactions_search, "connect_ro", FakeConnection)
 

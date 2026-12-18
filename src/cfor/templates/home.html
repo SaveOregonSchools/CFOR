@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block head %}
+  <script defer src="{{ url_for('static', filename='directory.js') }}"></script>
+{% endblock %}
+{% block banner %}
+  <div class="panorama">
+    <div class="wrap">
+      <h1>Research Console</h1>
+      <div class="search-box" role="search" hidden>
+        {{ icon('search') }}
+        <input type="search" id="module-search" aria-label="Search modules" placeholder="Search modules by name or keyword" autocomplete="off" aria-keyshortcuts="/">
+        <kbd aria-hidden="true">/</kbd>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+{% block content %}
+<div class="home-overview">
+  <div class="directory-controls" hidden>
+    <select class="category-picker" aria-label="Filter modules">
+      {% for key, label in filters.items() if counts.get(key) %}
+        <option value="{{ key }}">{{ label }} ({{ counts[key] }})</option>
+      {% endfor %}
+    </select>
+    <div role="group" aria-label="Filter modules" class="filters">
+      {% for key, label in filters.items() if counts.get(key) %}
+        <button type="button" data-filter="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">
+          {{ label }} <span>{{ counts[key] }}</span>
+        </button>
+      {% endfor %}
+    </div>
+    <div role="group" aria-label="Display" class="layout-switch">
+      {% for mode in ['grid', 'list'] %}
+        <button type="button" data-view="{{ mode }}" aria-label="{{ mode|capitalize }} view" title="{{ mode|capitalize }} view" aria-pressed="{{ 'true' if mode == 'grid' else 'false' }}">{{ icon(mode) }}</button>
+      {% endfor %}
+    </div>
+  </div>
+  <p role="status" class="sr-only" id="match-count"></p>
+  <div class="module-columns" role="region" aria-label="Available Query Modules">
+    {% for group, label, entries in groups %}
+      <section class="module-group" data-group="{{ group }}">
+        <h2>{{ label }}</h2>
+        <div class="module-list">
+          {% for key, meta, glyph, description in entries %}
+            <a class="module-button" href="{{ url_for('query_page', qkey=key) }}" data-keywords="{{ meta.description }}">
+              <span class="tile-icon" data-icon="{{ glyph }}">{{ icon(glyph) }}</span>
+              <span class="module-copy">
+                <strong>{{ meta.name }}</strong>
+                <span class="description">{{ description }}</span>
+              </span>
+              {{ icon('arrow') }}
+            </a>
+          {% endfor %}
+        </div>
+      </section>
+    {% else %}
+      <p class="err">No query modules loaded. Check that the query package is installed.</p>
+    {% endfor %}
+  </div>
+  <div class="empty-state" hidden>
+    {{ icon('search') }}
+    <h2>No matching modules</h2>
+    <button type="button" class="secondary" id="reset-directory">Clear search and filters</button>
+  </div>
+</div>
+{% include "_coverage.html" %}
+{% endblock %}

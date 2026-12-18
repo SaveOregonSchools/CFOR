@@ -1,0 +1,29 @@
+<section class="coverage panel">
+  <div class="toolbar page-title">
+    <h2>About the data</h2>
+    {% if request.endpoint == 'home' %}<a href="{{ url_for('stats_page') }}">View statistics {{ icon('arrow') }}</a>{% endif %}
+  </div>
+  {% if data.unavailable %}
+    <p class="err">The campaign finance database could not be opened. Check OR_CF_DB_PATH and file access.</p>
+  {% else %}
+    <dl>
+      <div>
+        <dt>Transaction dates</dt>
+        <dd>{% if data.dates and data.dates[0] %}{{ data.dates[0] }} through {{ data.dates[1] }}{% else %}Unavailable{% endif %}</dd>
+        <dd>Current complete, non-deleted records</dd>
+      </div>
+      <div>
+        <dt>Penalty notices</dt>
+        <dd>{% if data.penalties %}{{ "{:,}".format(data.penalties[0]) }} final orders{% else %}Unavailable{% endif %}</dd>
+        {% if data.penalties and data.penalties[1] %}<dd>{{ data.penalties[1] }} through {{ data.penalties[2] }}</dd>{% endif %}
+        <dd><a href="https://data.oregon.gov/Administrative/Campaign-Finance-Penalty-Notices/fku5-vh2b">Oregon Open Data</a></dd>
+      </div>
+      <div>
+        <dt>Statements of Organization</dt>
+        <dd>{% if data.statements %}{{ "{:,}".format(data.statements[0]) }} source role rows{% else %}Unavailable{% endif %}</dd>
+        {% if data.statements and data.statements[1] %}<dd>Effective {{ data.statements[1][:10] }} through {{ data.statements[2][:10] }}</dd>{% endif %}
+      </div>
+    </dl>
+  {% endif %}
+  <p class="note">Oregon Secretary of State &middot; Initial Public Records Request dated January 28, 2026</p>
+</section>

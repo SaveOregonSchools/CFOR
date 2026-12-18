@@ -73,8 +73,8 @@ def test_query_page_has_branding_footer_and_no_data_details(web) -> None:
     assert b'Include all records, including deleted' in response.data
 
     html = response.get_data(as_text=True)
-    assert html.index('class="home-link"') < html.index("<h1>")
-    assert html.index("<h1>") < html.index('class="brand-link"')
+    assert html.index('class="home-link"') < html.index('class="brand-link"')
+    assert html.index('class="brand-link"') < html.index('<h1 class="page-heading">')
 
     filer_lookup = web.app.test_client().get("/query/filer_lookup")
     assert b'name="record_scope"' not in filer_lookup.data

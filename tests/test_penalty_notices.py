@@ -52,6 +52,32 @@ def test_penalty_import_and_search(tmp_path, monkeypatch) -> None:
     assert rows[0][9] == 12
 
 
+def test_multiple_names_per_id_keep_one_row_per_case(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    path = tmp_path / "penalties.db"
+    monkeypatch.setattr(cfor.common, "DB_PATH", path)
+    source = tmp_path / "cases.csv"
+    source.write_text(CSV_TEXT, encoding="utf-8")
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript("""
+            CREATE TABLE filers(filer_id TEXT, filer_norm, transaction_count,
+                                first_tran_date, last_tran_date);
+            INSERT INTO filers VALUES
+                ('101', 'old name', 7, '2023-01-01', '2024-01-01'),
+                ('101', 'new name', 4, '2024-01-02', '2026-01-01');
+        """)
+        import_penalty_notices(conn, source)
+    rows = list(penalty_notices.export_rows({}))
+    assert len(rows) == 2
+    assert rows[0][0] == "2026-0002" and rows[0][9:] == (0, None, None)
+    assert rows[1][:2] == ("2026-0001", "Committee One")
+    assert rows[1][9:] == (11, "2023-01-01", "2026-01-01")
+    assert penalty_notices.preview({}, 1)[1] == rows[:1]
+    for name in ("Committee One", "OLD name", "new name", "name"):
+        assert penalty_notices.run({"filer_name": name})[1] == rows[1:]
+
+
 def test_penalty_import_rejects_duplicate_cases(tmp_path) -> None:
     db_path = tmp_path / "penalties.db"
     csv_path = tmp_path / "duplicate.csv"

@@ -1,7 +1,9 @@
 # queries/filer_year_summary.py
 # Year-by-year filer summary with one amount column per transaction subtype.
 
+from contextlib import closing
 from typing import Iterable, List, Tuple
+
 from cfor.common import (
     connect_ro,
     html_escape,
@@ -9,6 +11,7 @@ from cfor.common import (
     parse_id_list,
     transaction_source,
 )
+from cfor.queries._limits import row_limit
 
 META = {
     "key": "filer_year_summary",
@@ -93,8 +96,8 @@ def render_fields(form) -> str:
     return f"""
     <div class="row" style="display:flex; gap:14px; flex-wrap:wrap;">
       <div style="flex:1 1 320px;">
-        <label><b>Filer ID(s)</b></label><br>
-        <textarea name="filer_ids" rows="3" placeholder="20410, 19763, 19050">{filer_ids}</textarea>
+        <label for="filer_ids"><b>Filer ID(s)</b></label><br>
+        <textarea id="filer_ids" name="filer_ids" rows="3" placeholder="20410, 19763, 19050">{filer_ids}</textarea>
         <div class="hint">Separate multiple IDs with commas, spaces, semicolons, or new lines. Leave blank for all filers.</div>
       </div>
 
@@ -154,48 +157,30 @@ def _build_base_filters(form):
         min_year, max_year = max_year, min_year
 
     if min_year is not None and max_year is not None:
-        clauses.append("SUBSTR(tran_date_iso, 1, 4) BETWEEN ? AND ?")
-        params.extend([str(min_year), str(max_year)])
+        if 1000 <= min_year <= max_year < 9999:
+            # Let SQLite seek to the year range in the date index. ISO dates
+            # and timestamps for the last day both precede the next year.
+            clauses.append("tran_date_iso >= ? AND tran_date_iso < ?")
+            params.extend([str(min_year), str(max_year + 1)])
+        else:
+            clauses.append("SUBSTR(tran_date_iso, 1, 4) BETWEEN ? AND ?")
+            params.extend([str(min_year), str(max_year)])
 
     where_sql = "WHERE " + " AND ".join(clauses)
     return where_sql, params
 
 
+# SQLite takes unaggregated columns from the row supplying a single MAX().
+# This selects the latest filer while summing each group in the same scan.
+# The sort key preserves the previous descending order of ISO date, filing
+# timestamp and TEXT transaction ID. CHAR(1) sorts before any ISO character
+# (including the space before a time), and '+' sorts non-NULLs after NULLs.
+# A NULL ID previously had no matching name in the equality join.
 _SQL_TEMPLATE = """
-WITH base AS (
     SELECT
         FILER_ID AS filer_id,
-        FILER AS filer,
+        CASE WHEN FILER_ID IS NOT NULL THEN FILER END AS filer,
         SUBSTR(tran_date_iso, 1, 4) AS tran_year,
-        TRAN_ID,
-        tran_date_iso,
-        filed_date_iso,
-        SUBTYPE,
-        amount_num
-    FROM {transaction_source}
-    {where_sql}
-),
-
-latest_name AS (
-    SELECT filer_id, tran_year, filer
-    FROM (
-        SELECT
-            filer_id,
-            tran_year,
-            filer,
-            ROW_NUMBER() OVER (
-                PARTITION BY filer_id, tran_year
-                ORDER BY tran_date_iso DESC, filed_date_iso DESC, TRAN_ID DESC
-            ) AS rn
-        FROM base
-    )
-    WHERE rn = 1
-),
-
-yearly AS (
-    SELECT
-        filer_id,
-        tran_year,
         COUNT(*) AS total_transactions,
 
         SUM(CASE WHEN SUBTYPE = 'Cash Contribution' THEN amount_num ELSE 0 END) AS cash_contribution,
@@ -221,85 +206,64 @@ yearly AS (
         SUM(CASE WHEN SUBTYPE = 'Loan Received (Exempt)' THEN amount_num ELSE 0 END) AS loan_received_exempt,
         SUM(CASE WHEN SUBTYPE = 'Loan Payment (Exempt)' THEN amount_num ELSE 0 END) AS loan_payment_exempt,
         SUM(CASE WHEN SUBTYPE = 'Nonpartisan Activity' THEN amount_num ELSE 0 END) AS nonpartisan_activity,
-        SUM(CASE WHEN SUBTYPE = 'Unexpended Agent Balance' THEN amount_num ELSE 0 END) AS unexpended_agent_balance
-
-    FROM base
+        SUM(CASE WHEN SUBTYPE = 'Unexpended Agent Balance' THEN amount_num ELSE 0 END) AS unexpended_agent_balance,
+        MAX(tran_date_iso || CHAR(1) || COALESCE('+' || filed_date_iso, '')
+            || CHAR(1) || COALESCE('+' || TRAN_ID, '')) AS latest_key
+    FROM {transaction_source}
+    {where_sql}
     GROUP BY filer_id, tran_year
-)
-
-SELECT
-    y.filer_id,
-    ln.filer,
-    y.tran_year,
-    y.total_transactions,
-    y.cash_contribution,
-    y.cash_expenditure,
-    y.in_kind_contribution,
-    y.personal_expenditure_for_reimbursement,
-    y.miscellaneous_other_receipt,
-    y.miscellaneous_other_disbursement,
-    y.items_sold_fair_market_value,
-    y.account_payable,
-    y.return_or_refund_of_contribution,
-    y.refunds_and_rebates,
-    y.lost_or_returned_check,
-    y.loan_received_non_exempt,
-    y.loan_payment_non_exempt,
-    y.in_kind_forgiven_personal_expenditures,
-    y.cash_balance_adjustment,
-    y.loan_forgiven_non_exempt,
-    y.in_kind_forgiven_account_payable,
-    y.account_payable_rescinded,
-    y.personal_expenditure_balance_adjustment,
-    y.miscellaneous_account_receivable,
-    y.loan_received_exempt,
-    y.loan_payment_exempt,
-    y.nonpartisan_activity,
-    y.unexpended_agent_balance
-FROM yearly y
-LEFT JOIN latest_name ln
-  ON ln.filer_id = y.filer_id
- AND ln.tran_year = y.tran_year
-ORDER BY y.filer_id, y.tran_year
-LIMIT ?
+    ORDER BY filer_id, tran_year
+    LIMIT ?
 """
 
 
-def _query(form) -> List[Tuple]:
+def _group_filters(conn, form):
     where_sql, params = _build_base_filters(form)
+    if params or not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' "
+        "AND tbl_name = 'transactions_all' AND name = 'idx_filer_id'"
+    ).fetchone():
+        yield where_sql, params
+        return
 
-    max_rows = _to_int((form or {}).get("max_rows"), 100000) or 100000
-    max_rows = max(1, min(max_rows, 1048000))
+    # Without any filters SQLite would sort the entire ledger for GROUP BY
+    # before returning even one row. Enumerate ranges from the narrow filer
+    # index in result order. Each group belongs to a single range, and only
+    # the actual aggregate reads amounts and names from the requested scope.
+    ids = conn.execute("SELECT DISTINCT FILER_ID FROM transactions_all ORDER BY FILER_ID")
+    while batch := ids.fetchmany(32):
+        if batch[0][0] is None:
+            yield where_sql + " AND FILER_ID IS NULL", []
+            batch = batch[1:]
+        if batch:
+            yield where_sql + " AND FILER_ID BETWEEN ? AND ?", [batch[0][0], batch[-1][0]]
 
-    sql = _SQL_TEMPLATE.format(
-        where_sql=where_sql,
-        transaction_source=transaction_source(form),
-    )
-    params.append(max_rows)
 
-    conn = connect_ro()
-    rows = conn.execute(sql, params).fetchall()
+def _iter_rows(form, limit=None) -> Iterable[Tuple]:
+    remaining = row_limit(form, limit, default=100000)
+    source = transaction_source(form)
+    with closing(connect_ro()) as conn:
+        for where_sql, params in _group_filters(conn, form):
+            sql = _SQL_TEMPLATE.format(where_sql=where_sql, transaction_source=source)
+            for row in conn.execute(sql, [*params, remaining]):
+                # The final sort key is internal and never included in output.
+                yield (*row[:3], fmt_int(row[3]), *map(fmt_money, row[4:-1]))
+                remaining -= 1
+                if not remaining:
+                    return
 
-    formatted = []
 
-    for r in rows:
-        r = list(r)
-
-        # total_transactions
-        r[3] = fmt_int(r[3])
-
-        # money subtype columns
-        for i in range(4, len(r)):
-            r[i] = fmt_money(r[i])
-
-        formatted.append(tuple(r))
-
-    return formatted
+def _query(form, limit=None) -> List[Tuple]:
+    return list(_iter_rows(form, limit))
 
 
 def run(form):
     return HEADERS, _query(form)
 
 
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
+
+
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return _iter_rows(form)

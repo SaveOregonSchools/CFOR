@@ -2,18 +2,14 @@
 # Summarizes contributor/payee entities from the entities helper table.
 
 
-from typing import Iterable, List, Tuple, Optional
-from cfor.common import connect_ro, normalize_search_text, normalize_name, parse_id_list, html_escape
+from contextlib import closing
+from typing import Iterable, List, Tuple
+
+from cfor.common import connect_ro, normalize_search_text, normalize_name, html_escape
+from cfor.queries._limits import row_limit
 
 US_STATES = ["","AL","AK","AZ","AR","CA","CO","CT","DE","DC","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY"]
 
-SUBTYPES = ["","Cash Contribution","Cash Expenditure","In-Kind Contribution","Personal Expenditure for Reimbursement","Miscellaneous Other Receipt","Miscellaneous Other Disbursement","Items Sold at Fair Market Value","Account Payable","Return or Refund of Contribution","Refunds and Rebates","Loan Received (Non-Exempt)","Loan Payment (Non-Exempt)","Cash Balance Adjustment"]
-
-DIRECTIONS = [("", "(Any)"), ("money_in", "Money in / contributions / receipts"), ("money_out", "Money out / expenditures / disbursements"), ("adjustment", "Adjustments"), ("other", "Other")]
-
-SEARCH_TYPES = [("contains","Contains"),("starts_with","Starts with"),("ends_with","Ends with"),("exact","Exact match")]
-
-YESNO_ANY = [("", "(Any)"), ("1", "Yes"), ("0", "No")]
 
 def fmt_int(value):
     if value is None:
@@ -58,114 +54,6 @@ def _to_int(value, default=None):
     except Exception:
         return default
 
-def _yn(value):
-    if value in ("1", 1, True):
-        return 1
-    if value in ("0", 0, False):
-        return 0
-    return None
-
-def _like_pattern(search_text, search_type):
-    if search_type == "starts_with":
-        return f"{search_text}%"
-    if search_type == "ends_with":
-        return f"%{search_text}"
-    if search_type == "exact":
-        return search_text
-    return f"%{search_text}%"
-
-def _search_predicate(column, search_type):
-    return f"{column} = ?" if search_type == "exact" else f"{column} LIKE ?"
-
-def _add_filer_date_amount_filters(clauses, params, f, alias=""):
-    p = f"{alias}." if alias else ""
-
-    filer_ids = parse_id_list(f.get("filer_ids", ""))
-    if filer_ids:
-        placeholders = ",".join("?" for _ in filer_ids)
-        clauses.append(f"{p}FILER_ID IN ({placeholders})")
-        params.extend(filer_ids)
-
-    filer_name = normalize_search_text(f.get("filer_name", ""))
-    if filer_name:
-        clauses.append(f"{p}filer_norm LIKE ?")
-        params.append(f"%{filer_name}%")
-
-    start_date = (f.get("start_date") or "").strip()
-    end_date = (f.get("end_date") or "").strip()
-    if start_date:
-        clauses.append(f"{p}tran_date_iso >= ?")
-        params.append(start_date)
-    if end_date:
-        clauses.append(f"{p}tran_date_iso <= ?")
-        params.append(end_date)
-
-    subtype = (f.get("subtype") or "").strip()
-    if subtype:
-        clauses.append(f"{p}SUBTYPE = ?")
-        params.append(subtype)
-
-    direction = (f.get("direction") or "").strip()
-    if direction:
-        clauses.append(f"{p}transaction_direction = ?")
-        params.append(direction)
-
-    min_amount = _to_float(f.get("min_amount"))
-    max_amount = _to_float(f.get("max_amount"))
-    if min_amount is not None:
-        clauses.append(f"{p}amount_num >= ?")
-        params.append(min_amount)
-    if max_amount is not None:
-        clauses.append(f"{p}amount_num <= ?")
-        params.append(max_amount)
-
-    return clauses, params
-
-TRANSACTION_HEADERS = [
-    "tran_id","original_id","tran_status","tran_date_iso","filer_id","filer",
-    "contributor_payee","book_type","subtype","amount","aggregate_amount",
-    "transaction_direction","contributor_payee_committee_id","emp_name",
-    "occupation","city","state","zip5","addr_line1","addr_line2",
-    "purpose_codes","purpose_desc","filed_date_iso","source_line_number"
-]
-
-SQL_TRANSACTION_SELECT = """
-SELECT
-    TRAN_ID AS tran_id,
-    ORIGINAL_ID AS original_id,
-    TRAN_STATUS AS tran_status,
-    tran_date_iso,
-    FILER_ID AS filer_id,
-    FILER AS filer,
-    CONTRIBUTOR_PAYEE AS contributor_payee,
-    BOOK_TYPE AS book_type,
-    SUBTYPE AS subtype,
-    amount_num AS amount,
-    aggregate_amount_num AS aggregate_amount,
-    transaction_direction,
-    CONTRIBUTOR_PAYEE_COMMITTEE_ID AS contributor_payee_committee_id,
-    EMP_NAME AS emp_name,
-    OCCPTN_TXT AS occupation,
-    CITY AS city,
-    STATE AS state,
-    zip5,
-    ADDR_LINE1 AS addr_line1,
-    ADDR_LINE2 AS addr_line2,
-    PURPOSE_CODES AS purpose_codes,
-    PURP_DESC AS purpose_desc,
-    filed_date_iso,
-    source_line_number
-FROM transactions
-"""
-
-def _format_transaction_rows(rows):
-    formatted = []
-    for r in rows:
-        r = list(r)
-        r[9] = fmt_money(r[9])
-        r[10] = fmt_money(r[10])
-        formatted.append(tuple(r))
-    return formatted
 
 META = {
     "key": "entity_summary",
@@ -213,7 +101,7 @@ def render_fields(form) -> str:
     </div>
     """
 
-def _query(form) -> List[Tuple]:
+def _iter_rows(form, limit=None) -> Iterable[Tuple]:
     f = form or {}
     clauses = []
     params: List = []
@@ -275,7 +163,6 @@ def _query(form) -> List[Tuple]:
         clauses.append("total_amount >= ?")
         params.append(min_total)
 
-    max_rows = max(1, min(_to_int(f.get("max_rows"), 5000) or 5000, 100000))
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
 
     sql = f"""
@@ -289,21 +176,23 @@ def _query(form) -> List[Tuple]:
     ORDER BY total_amount DESC, transaction_count DESC, contributor_payee
     LIMIT ?
     """
-    params.append(max_rows)
+    params.append(row_limit(f, limit, maximum=100000))
+    with closing(connect_ro()) as conn:
+        for row in conn.execute(sql, params):
+            yield (*row[:3], fmt_int(row[3]), *row[4:6], fmt_money(row[6]), *row[7:])
 
-    conn = connect_ro()
-    rows = conn.execute(sql, params).fetchall()
 
-    formatted = []
-    for r in rows:
-        r = list(r)
-        r[3] = fmt_int(r[3])
-        r[6] = fmt_money(r[6])
-        formatted.append(tuple(r))
-    return formatted
+def _query(form, limit=None) -> List[Tuple]:
+    return list(_iter_rows(form, limit))
+
 
 def run(form):
     return HEADERS, _query(form)
 
+
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
+
+
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return _iter_rows(form)

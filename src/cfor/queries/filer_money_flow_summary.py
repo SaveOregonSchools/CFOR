@@ -1,13 +1,15 @@
 # queries/filer_money_flow_summary.py
 
+from contextlib import closing
 from typing import Iterable, List, Tuple
+
 from cfor.common import (
     connect_ro,
     html_escape,
-    normalize_search_text,
     parse_id_list,
     transaction_source,
 )
+from cfor.queries._limits import row_limit
 
 META = {
     "key": "filer_money_flow_summary",
@@ -52,8 +54,8 @@ def render_fields(form) -> str:
     return f"""
     <div class="row" style="display:flex; gap:14px; flex-wrap:wrap;">
       <div style="flex:1 1 320px;">
-        <label><b>Filer ID(s)</b></label><br>
-        <textarea name="filer_ids" rows="3">{html_escape(f.get("filer_ids", ""))}</textarea>
+        <label for="filer_ids"><b>Filer ID(s)</b></label><br>
+        <textarea id="filer_ids" name="filer_ids" rows="3">{html_escape(f.get("filer_ids", ""))}</textarea>
       </div>
 
       <label><b>Direction</b><br>
@@ -84,13 +86,7 @@ def _to_float(v):
     except Exception:
         return None
 
-def _to_int(v, default=5000):
-    try:
-        return int(v) if str(v).strip() else default
-    except Exception:
-        return default
-
-def _query(form) -> List[Tuple]:
+def _iter_rows(form, limit=None) -> Iterable[Tuple]:
     f = form or {}
     source = transaction_source(f)
     clauses = []
@@ -102,7 +98,7 @@ def _query(form) -> List[Tuple]:
         clauses.append(f"FILER_ID IN ({placeholders})")
         params.extend(filer_ids)
     else:
-        return []
+        return
 
     direction = (f.get("direction") or "").strip()
     if direction:
@@ -123,8 +119,6 @@ def _query(form) -> List[Tuple]:
     if min_amount is not None:
         clauses.append("amount_num >= ?")
         params.append(min_amount)
-
-    max_rows = max(1, min(_to_int(f.get("max_rows", "5000")), 100000))
 
     where_sql = "WHERE " + " AND ".join(clauses)
 
@@ -147,22 +141,23 @@ def _query(form) -> List[Tuple]:
     LIMIT ?
     """
 
-    params.append(max_rows)
+    params.append(row_limit(f, limit, maximum=100000, zero_as_default=False))
+    with closing(connect_ro()) as conn:
+        for row in conn.execute(sql, params):
+            yield (*row[:4], fmt_int(row[4]), fmt_money(row[5]))
 
-    conn = connect_ro()
-    rows = conn.execute(sql, params).fetchall()
 
-    formatted = []
-    for r in rows:
-        r = list(r)
-        r[4] = fmt_int(r[4])
-        r[5] = fmt_money(r[5])
-        formatted.append(tuple(r))
+def _query(form, limit=None) -> List[Tuple]:
+    return list(_iter_rows(form, limit))
 
-    return formatted
 
 def run(form):
     return HEADERS, _query(form)
 
+
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
+
+
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return _iter_rows(form)

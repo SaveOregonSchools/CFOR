@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+{{ heading('stats', 'Database Statistics') }}
+{% if not data.unavailable %}
+<p class="query-intro">The campaign finance database occupies {{ "%.2f"|format(data.size / 1073741824) }} GiB. These counts exclude private investigation records.</p>
+<div class="stats-row">
+  {% for key, label in [('transactions', 'Default transactions'), ('filer_ids', 'Distinct filer IDs'), ('entities', 'Grouped entities'), ('committee_money_edges', 'Committee ledger entries'), ('committee_statements', 'Committee statements')] %}
+    <div class="stat-card"><span>{{ label }}</span><b>{{ "{:,}".format(data.counts[key]) if key in data.counts else '—' }}</b></div>
+  {% endfor %}
+</div>
+<section class="panel">
+  <h2>Transaction record scopes</h2>
+  <p class="note">Each broader scope includes the previous one. The counts overlap.</p>
+  <div class="table-scroll" tabindex="0">
+    <table>
+      <thead><tr><th>Scope</th><th>Records</th><th>Included versions</th></tr></thead>
+      <tbody>
+        {% for key, label, description in [
+          ('transactions', 'Default', 'Current, complete and non-deleted'),
+          ('transactions_non_deleted', 'Include non-complete', 'All current non-deleted records'),
+          ('transactions_all', 'All history', 'All versions, including superseded and deleted records')
+        ] %}
+          <tr><td>{{ label }}</td><td>{{ "{:,}".format(data.counts[key]) if key in data.counts else 'Unavailable' }}</td><td>{{ description }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if data.source and data.source[0] %}
+    <p class="hint">The import manifest records {{ "{:,}".format(data.source[1]) }} valid rows across {{ data.source[0] }} transaction files.</p>
+  {% endif %}
+  {% if 'filer_ids' in data.counts %}
+    <p class="hint">Filer Lookup lists {{ "{:,}".format(data.counts.filers) }} name and ID combinations. A filer ID can appear under multiple names.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% include "_coverage.html" %}
+{% endblock %}

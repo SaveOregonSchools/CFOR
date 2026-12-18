@@ -1,13 +1,16 @@
 # queries/filer_summary.py
 # Quick filer-level summary using the helper filers table.
 
+from contextlib import closing
 from typing import Iterable, List, Tuple
+
 from cfor.common import connect_ro, normalize_search_text, parse_id_list, html_escape
+from cfor.queries._limits import row_limit
 
 META = {
     "key": "filer_summary",
     "name": "Filer Summary",
-    "description": "Look up filer-level transaction counts and total money in/out from the filers helper table.",
+    "description": "Review transaction counts, receipts and spending for each recorded name and filer ID. A single ID can have several names.",
 }
 
 HEADERS = [
@@ -48,8 +51,8 @@ def render_fields(form) -> str:
     return f"""
     <div class="row" style="display:flex; gap:14px; flex-wrap:wrap;">
       <div style="flex:1 1 320px;">
-        <label><b>Filer ID(s)</b></label><br>
-        <textarea name="filer_ids" rows="3" placeholder="20410, 19763, 19050">{filer_ids}</textarea>
+        <label for="filer_ids"><b>Filer ID(s)</b></label><br>
+        <textarea id="filer_ids" name="filer_ids" rows="3" placeholder="20410, 19763, 19050">{filer_ids}</textarea>
       </div>
       <label style="flex:1 1 320px;">Filer name contains<br>
         <input type="text" name="filer_name" value="{filer_name}" style="width:100%;">
@@ -71,7 +74,7 @@ def _to_int(value, default=None):
     except Exception:
         return default
 
-def _query(form) -> List[Tuple]:
+def _iter_rows(form, limit=None) -> Iterable[Tuple]:
     f = form or {}
     clauses = []
     params: List = []
@@ -92,9 +95,6 @@ def _query(form) -> List[Tuple]:
         clauses.append("transaction_count >= ?")
         params.append(min_count)
 
-    max_rows = _to_int(f.get("max_rows"), 5000) or 5000
-    max_rows = max(1, min(max_rows, 100000))
-
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
 
     sql = f"""
@@ -113,29 +113,23 @@ def _query(form) -> List[Tuple]:
     LIMIT ?
     """
 
-    params.append(max_rows)
+    params.append(row_limit(f, limit, maximum=100000))
+    with closing(connect_ro()) as conn:
+        for row in conn.execute(sql, params):
+            yield (*row[:2], fmt_int(row[2]), *row[3:5], *map(fmt_money, row[5:]))
 
-    conn = connect_ro()
-    rows = conn.execute(sql, params).fetchall()
 
-    formatted = []
-    for r in rows:
-        r = list(r)
+def _query(form, limit=None) -> List[Tuple]:
+    return list(_iter_rows(form, limit))
 
-        # transaction_count
-        r[2] = fmt_int(r[2])
-
-        # money columns
-        r[5] = fmt_money(r[5])
-        r[6] = fmt_money(r[6])
-        r[7] = fmt_money(r[7])
-
-        formatted.append(tuple(r))
-
-    return formatted
 
 def run(form):
     return HEADERS, _query(form)
 
+
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
+
+
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return _iter_rows(form)

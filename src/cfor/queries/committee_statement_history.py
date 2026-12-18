@@ -152,7 +152,7 @@ def _ensure_table(conn: sqlite3.Connection) -> None:
         )
 
 
-def _query(form) -> List[Tuple]:
+def _iter_rows(form, limit=None) -> Iterable[Tuple]:
     f = form or {}
     clauses: list[str] = []
     params: list[object] = []
@@ -189,12 +189,12 @@ def _query(form) -> List[Tuple]:
 
     max_rows = _to_int(f.get("max_rows"))
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
-    params.append(max_rows)
+    params.append(min(limit, max_rows) if limit is not None else max_rows)
 
     conn = connect_ro()
     try:
         _ensure_table(conn)
-        return conn.execute(
+        yield from conn.execute(
             f"""
             SELECT
                 h.committee_id,
@@ -216,9 +216,17 @@ def _query(form) -> List[Tuple]:
             LIMIT ?
             """,
             params,
-        ).fetchall()
+        )
     finally:
         conn.close()
+
+
+def _query(form, limit=None) -> List[Tuple]:
+    return list(_iter_rows(form, limit))
+
+
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
 
 
 def run(form):
@@ -226,4 +234,4 @@ def run(form):
 
 
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return _iter_rows(form)

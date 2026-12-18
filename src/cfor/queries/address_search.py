@@ -2,14 +2,15 @@
 # Search transactions by parsed address components and normalized full address.
 
 
-from typing import Iterable, List, Tuple, Optional
-from cfor.common import (
-    connect_ro,
-    html_escape,
-    normalize_name,
-    normalize_search_text,
-    parse_id_list,
-    transaction_source,
+from typing import Iterable, List, Tuple
+
+from cfor.common import connect_ro, html_escape, normalize_search_text
+from cfor.queries._transaction_search import (
+    ADDRESS_HEADERS,
+    TRANSACTION_HEADERS,
+    add_filer_date_amount_filters,
+    like_predicate,
+    transaction_rows,
 )
 
 US_STATES = ["","AL","AK","AZ","AR","CA","CO","CT","DE","DC","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY"]
@@ -18,25 +19,6 @@ SUBTYPES = ["","Cash Contribution","Cash Expenditure","In-Kind Contribution","Pe
 
 DIRECTIONS = [("", "(Any)"), ("money_in", "Money in / contributions / receipts"), ("money_out", "Money out / expenditures / disbursements"), ("adjustment", "Adjustments"), ("other", "Other")]
 
-SEARCH_TYPES = [("contains","Contains"),("starts_with","Starts with"),("ends_with","Ends with"),("exact","Exact match")]
-
-YESNO_ANY = [("", "(Any)"), ("1", "Yes"), ("0", "No")]
-
-def fmt_int(value):
-    if value is None:
-        return value
-    try:
-        return f"{int(value):,}"
-    except Exception:
-        return value
-
-def fmt_money(value):
-    if value is None:
-        return value
-    try:
-        return f"{float(value):,.2f}"
-    except Exception:
-        return value
 
 def _select_options(values, selected):
     out = []
@@ -49,134 +31,6 @@ def _select_options(values, selected):
         out.append(f'<option value="{html_escape(str(value))}"{sel}>{html_escape(str(label))}</option>')
     return "\n".join(out)
 
-def _to_float(value):
-    try:
-        if value is None or str(value).strip() == "":
-            return None
-        return float(value)
-    except Exception:
-        return None
-
-def _to_int(value, default=None):
-    try:
-        if value is None or str(value).strip() == "":
-            return default
-        return int(value)
-    except Exception:
-        return default
-
-def _yn(value):
-    if value in ("1", 1, True):
-        return 1
-    if value in ("0", 0, False):
-        return 0
-    return None
-
-def _like_pattern(search_text, search_type):
-    if search_type == "starts_with":
-        return f"{search_text}%"
-    if search_type == "ends_with":
-        return f"%{search_text}"
-    if search_type == "exact":
-        return search_text
-    return f"%{search_text}%"
-
-def _search_predicate(column, search_type):
-    return f"{column} = ?" if search_type == "exact" else f"{column} LIKE ?"
-
-def _add_filer_date_amount_filters(clauses, params, f, alias=""):
-    p = f"{alias}." if alias else ""
-
-    filer_ids = parse_id_list(f.get("filer_ids", ""))
-    if filer_ids:
-        placeholders = ",".join("?" for _ in filer_ids)
-        clauses.append(f"{p}FILER_ID IN ({placeholders})")
-        params.extend(filer_ids)
-
-    filer_name = normalize_search_text(f.get("filer_name", ""))
-    if filer_name:
-        clauses.append(f"{p}filer_norm LIKE ?")
-        params.append(f"%{filer_name}%")
-
-    start_date = (f.get("start_date") or "").strip()
-    end_date = (f.get("end_date") or "").strip()
-    if start_date:
-        clauses.append(f"{p}tran_date_iso >= ?")
-        params.append(start_date)
-    if end_date:
-        clauses.append(f"{p}tran_date_iso <= ?")
-        params.append(end_date)
-
-    subtype = (f.get("subtype") or "").strip()
-    if subtype:
-        clauses.append(f"{p}SUBTYPE = ?")
-        params.append(subtype)
-
-    direction = (f.get("direction") or "").strip()
-    if direction:
-        clauses.append(f"{p}transaction_direction = ?")
-        params.append(direction)
-
-    min_amount = _to_float(f.get("min_amount"))
-    max_amount = _to_float(f.get("max_amount"))
-    if min_amount is not None:
-        clauses.append(f"{p}amount_num >= ?")
-        params.append(min_amount)
-    if max_amount is not None:
-        clauses.append(f"{p}amount_num <= ?")
-        params.append(max_amount)
-
-    return clauses, params
-
-TRANSACTION_HEADERS = [
-    "tran_id","original_id","tran_status","tran_date_iso","filer_id","filer",
-    "contributor_payee","book_type","subtype","amount","aggregate_amount",
-    "transaction_direction","contributor_payee_committee_id","emp_name",
-    "occupation","city","state","zip5","addr_line1","addr_line2",
-    "purpose_codes","purpose_desc","filed_date_iso","source_line_number",
-    "source_process_status","is_deleted","is_complete"
-]
-
-SQL_TRANSACTION_SELECT = """
-SELECT
-    TRAN_ID AS tran_id,
-    ORIGINAL_ID AS original_id,
-    TRAN_STATUS AS tran_status,
-    tran_date_iso,
-    FILER_ID AS filer_id,
-    FILER AS filer,
-    CONTRIBUTOR_PAYEE AS contributor_payee,
-    BOOK_TYPE AS book_type,
-    SUBTYPE AS subtype,
-    amount_num AS amount,
-    aggregate_amount_num AS aggregate_amount,
-    transaction_direction,
-    CONTRIBUTOR_PAYEE_COMMITTEE_ID AS contributor_payee_committee_id,
-    EMP_NAME AS emp_name,
-    OCCPTN_TXT AS occupation,
-    CITY AS city,
-    STATE AS state,
-    zip5,
-    ADDR_LINE1 AS addr_line1,
-    ADDR_LINE2 AS addr_line2,
-    PURPOSE_CODES AS purpose_codes,
-    PURP_DESC AS purpose_desc,
-    filed_date_iso,
-    source_line_number,
-    source_process_status,
-    is_deleted,
-    is_complete
-FROM {transaction_source}
-"""
-
-def _format_transaction_rows(rows):
-    formatted = []
-    for r in rows:
-        r = list(r)
-        r[9] = fmt_money(r[9])
-        r[10] = fmt_money(r[10])
-        formatted.append(tuple(r))
-    return formatted
 
 META = {
     "key": "address_search",
@@ -184,27 +38,12 @@ META = {
     "description": "Find transactions using house number, street name/type, city, state, ZIP, or normalized full address text.",
     "supports_record_scope": True,
 }
-HEADERS = TRANSACTION_HEADERS + ["addr_house_number","addr_predir","addr_street_name","addr_street_type","addr_postdir","addr_unit_type","addr_unit_number","addr_parse_confidence"]
+HEADERS = TRANSACTION_HEADERS + ADDRESS_HEADERS
 META["headers"] = HEADERS
 
 STREET_TYPES = ["","ave","st","rd","dr","ln","blvd","ct","cir","pl","ter","way","loop","hwy","pkwy","trl","vw","sq","plz","aly","row"]
 DIRECTIONS_SIMPLE = ["","N","S","E","W","NE","NW","SE","SW"]
 
-SQL_SELECT = """
-SELECT
-    TRAN_ID AS tran_id, ORIGINAL_ID AS original_id, TRAN_STATUS AS tran_status,
-    tran_date_iso, FILER_ID AS filer_id, FILER AS filer,
-    CONTRIBUTOR_PAYEE AS contributor_payee, BOOK_TYPE AS book_type, SUBTYPE AS subtype,
-    amount_num AS amount, aggregate_amount_num AS aggregate_amount, transaction_direction,
-    CONTRIBUTOR_PAYEE_COMMITTEE_ID AS contributor_payee_committee_id, EMP_NAME AS emp_name,
-    OCCPTN_TXT AS occupation, CITY AS city, STATE AS state, zip5,
-    ADDR_LINE1 AS addr_line1, ADDR_LINE2 AS addr_line2, PURPOSE_CODES AS purpose_codes,
-    PURP_DESC AS purpose_desc, filed_date_iso, source_line_number,
-    source_process_status, is_deleted, is_complete,
-    addr_house_number, addr_predir, addr_street_name, addr_street_type,
-    addr_postdir, addr_unit_type, addr_unit_number, addr_parse_confidence
-FROM {transaction_source}
-"""
 
 def render_fields(form) -> str:
     f = form or {}
@@ -241,7 +80,7 @@ def render_fields(form) -> str:
     </div>
 
     <div class="row" style="display:flex; gap:14px; flex-wrap:wrap;">
-      <div style="flex:1 1 260px;"><label><b>Filer ID(s)</b></label><br><textarea name="filer_ids" rows="2">{filer_ids}</textarea></div>
+      <div style="flex:1 1 260px;"><label for="filer_ids"><b>Filer ID(s)</b></label><br><textarea id="filer_ids" name="filer_ids" rows="2">{filer_ids}</textarea></div>
       <label>Start date<br><input type="date" name="start_date" value="{start_date}"></label>
       <label>End date<br><input type="date" name="end_date" value="{end_date}"></label>
       <label>Min amount<br><input type="number" step="0.01" name="min_amount" value="{min_amount}" style="width:130px;"></label>
@@ -249,14 +88,15 @@ def render_fields(form) -> str:
     </div>
     """
 
-def _query(form) -> List[Tuple]:
+
+def _build_where(form, *, indexed=False):
     f = form or {}
     clauses = []
     params: List = []
 
     full_address = normalize_search_text(f.get("full_address", ""))
     if full_address:
-        clauses.append("address_full_norm LIKE ?")
+        clauses.append(like_predicate("address_full_norm", indexed))
         params.append(f"%{full_address}%")
 
     house_number = normalize_search_text(f.get("house_number", ""))
@@ -272,7 +112,7 @@ def _query(form) -> List[Tuple]:
 
     street_name = normalize_search_text(f.get("street_name", ""))
     if street_name:
-        clauses.append("addr_street_name LIKE ?")
+        clauses.append(like_predicate("addr_street_name", indexed))
         params.append(f"%{street_name}%")
 
     street_type = (f.get("street_type") or "").strip().lower()
@@ -280,7 +120,7 @@ def _query(form) -> List[Tuple]:
         clauses.append("addr_street_type = ?")
         params.append(street_type)
 
-    _add_filer_date_amount_filters(clauses, params, f)
+    add_filer_date_amount_filters(clauses, params, f)
 
     state = (f.get("state") or "").strip().upper()
     if state:
@@ -289,7 +129,7 @@ def _query(form) -> List[Tuple]:
 
     city = normalize_search_text(f.get("city", ""))
     if city:
-        clauses.append("city_norm LIKE ?")
+        clauses.append(like_predicate("city_norm", indexed))
         params.append(f"%{city}%")
 
     z = "".join(ch for ch in (f.get("zip5") or "") if ch.isdigit())[:5]
@@ -298,28 +138,20 @@ def _query(form) -> List[Tuple]:
         params.append(z)
 
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
-    max_rows = max(1, min(_to_int(f.get("max_rows"), 5000) or 5000, 1048000))
-    sql = (
-        SQL_SELECT.format(transaction_source=transaction_source(f))
-        + "\n"
-        + where_sql
-        + "\nORDER BY tran_date_iso DESC, amount_num DESC, TRAN_ID DESC\nLIMIT ?"
-    )
-    params.append(max_rows)
+    return where_sql, params
 
-    conn = connect_ro()
-    rows = conn.execute(sql, params).fetchall()
 
-    formatted = []
-    for r in rows:
-        r = list(r)
-        r[9] = fmt_money(r[9])
-        r[10] = fmt_money(r[10])
-        formatted.append(tuple(r))
-    return formatted
+def _query(form, limit=None) -> List[Tuple]:
+    return list(transaction_rows(connect_ro, form, _build_where, limit, address=True))
+
 
 def run(form):
     return HEADERS, _query(form)
 
+
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
+
+
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return transaction_rows(connect_ro, form, _build_where, address=True)

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="toolbar page-title">
+  <div>{{ heading('folder', 'Investigation Dashboard') }}
+    <p class="note">Organize saved pattern leads, record decisions, and export evidence.</p>
+  </div>
+</div>
+
+{% if request.args.get('created') %}<p class="success">Investigation created.</p>{% endif %}
+<section class="panel">
+  <h3>Start a case</h3>
+  <form method="post" action="{{ url_for('create_investigation_route') }}" class="case-form">
+    <label>Name<input type="text" name="name" maxlength="120" required placeholder="Example: 2026 committee transfer review"></label>
+    <label>Scope or working question<textarea name="summary" rows="3" maxlength="4000" placeholder="What are you trying to understand?"></textarea></label>
+    <div><button type="submit">Create investigation</button></div>
+  </form>
+</section>
+
+<h3>Cases</h3>
+{% if investigations %}
+  <div class="case-grid">
+    {% for item in investigations %}
+      <article class="case-card">
+        <div class="eyebrow"><span class="status-pill">{{ item.status }}</span></div>
+        <h3><a href="{{ url_for('investigation_case', key=item.investigation_key) }}">{{ item.name }}</a></h3>
+        <p>{{ item.summary or 'No scope note yet.' }}</p>
+        <p class="case-meta">
+          {{ item.finding_count }} finding{{ 's' if item.finding_count != 1 else '' }} &middot;
+          {{ item.follow_up_count or 0 }} follow-up &middot;
+          {{ item.excluded_count or 0 }} excluded
+        </p>
+      </article>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="note">No investigations have been created yet. Saving a detector finding also creates one automatically.</p>
+{% endif %}
+
+<section class="panel">
+  <h3>Detector feedback</h3>
+  <p class="note">These counts summarize your review judgments. CFOR does not automatically retune a detector until there is enough reviewed evidence to evaluate the change.</p>
+  {% if feedback %}
+    <div class="table-scroll" tabindex="0"><table>
+      <thead><tr><th>Pattern</th><th>Reviewed</th><th>Useful / follow-up</th><th>Explained</th><th>False positives</th><th>Excluded</th><th>False-positive rate</th></tr></thead>
+      <tbody>{% for row in feedback %}<tr>
+        <td>{{ row.pattern_type }}</td><td>{{ row.reviewed_count }}</td><td>{{ row.useful_count }}</td>
+        <td>{{ row.explained_count }}</td><td>{{ row.false_positive_count }}</td><td>{{ row.excluded_count }}</td><td>{{ row.false_positive_pct }}%</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+  {% else %}<p class="note">Feedback metrics will appear after findings are labeled or excluded.</p>{% endif %}
+</section>
+{% endblock %}

@@ -87,6 +87,30 @@ $env:CFOR_PORT = "5181"
 
 CFOR binds only to `127.0.0.1` by default. Set `CFOR_HOST` deliberately if the application needs to be reachable from another computer.
 
+See [Hosting CFOR on Brad](docs/linux-readiness.md) for the Linux readiness
+assessment, storage estimates, access controls and recovery checks. CFOR has
+no built-in login. Keep the review database private.
+
+## Research Console
+
+Search the module directory with **/**, then press **Enter** to open the
+first match. The category controls narrow the list. Grid and list choices
+are saved in this browser. Every module also has a direct link.
+
+**Statistics** counts the current database's record scopes and reports date
+coverage and source counts. The default view excludes deleted, superseded and
+non-complete transactions. One filer ID can have several recorded names.
+Penalty searches return each case once, with transaction context across all
+names for that ID.
+
+**Preview rows** controls how many rows appear in the browser, up to 10,000.
+**Export CSV** uses the module's full result, including its filters and maximum
+row setting. A smaller preview does not reduce that export. For a successful
+Ask Database query, the export revalidates and runs the displayed SQL.
+
+See [Performance measurements and limits](docs/console-performance.md) for
+the local comparison and verification details.
+
 ## In-app module help
 
 Every query page has a **Help** button beside its title. The modal guide explains
@@ -105,7 +129,7 @@ OLLAMA_MODEL=qwen3.5:9b
 OLLAMA_TIMEOUT=180
 ```
 
-Separate fallback endpoints with commas. The **Ask the Campaign Finance Database** module sends only its schema guide and your question to those endpoints; database rows and results remain local. Generated SQL is shown in the results and must pass CFOR's conservative validator: one `SELECT`/`WITH` statement, approved tables and qualified columns, a numeric limit of 500 or fewer, no write/admin keywords, read-only SQLite access, and a 30-second execution cutoff. You can also paste SQL into manual validation mode without contacting Ollama.
+Separate fallback endpoints with commas. The **Ask the Campaign Finance Database** module sends the schema guide, selected scope and question to the configured endpoint. Repair requests also include the SQL and error message. Query results stay local. Generated SQL is shown in the results and must pass CFOR's conservative validator. It requires one `SELECT`/`WITH` statement, approved tables and qualified columns, a numeric limit of 500 or fewer, no write/admin keywords, read-only SQLite access, and a 30-second execution cutoff. You can also paste SQL into manual validation mode without contacting Ollama.
 
 The model schema is maintained in `src/cfor/ai/cfor_ai_schema.md` and is included
 fresh in every generation and model-repair request. CFOR additionally performs
@@ -132,7 +156,7 @@ Open the **Investigation Dashboard** from the home page to:
 - export a case evidence CSV or printable evidence report; and
 - optionally generate a structured evidence brief with the configured local Ollama model.
 
-The evidence-brief prompt requires the model to separate observations from inferences, list benign explanations, recommend follow-up checks, and avoid legal conclusions. It sends only the saved detector record to the configured local endpoint; it does not send database rows, addresses, or employer fields.
+The evidence-brief prompt requires the model to separate observations from inferences, list benign explanations, recommend follow-up checks, and avoid legal conclusions. It sends the detector payload, review label, selected fields from attached transactions and any matching penalty case to the configured endpoint. Only enable it with a trusted endpoint.
 
 ## Build a database
 
@@ -172,7 +196,11 @@ be refreshed separately.
 .venv\Scripts\python -m pytest
 ```
 
-The query modules live in `src/cfor/queries`. Each module supplies metadata, form rendering, preview execution, and streaming export behavior to the web application.
+The query modules live in `src/cfor/queries`. Each supplies metadata, form rendering,
+`run(form)` and `export_rows(form)`. Optional `preview(form, limit)` lets a module
+bound the database read. The web app requests one extra row to detect truncation.
+Outside debug mode, restart the app after changing modules or templates. Run
+tests against temporary databases. Never update an open immutable database in place.
 
 ### Investigation Patterns
 
@@ -217,7 +245,8 @@ Secretary of State's [Campaign Finance Manual, revision
 the [ORESTAR Transaction Filing
 manual](https://sos.oregon.gov/elections/documents/orestartransfiling.pdf).
 This first ruleset is intentionally limited to transactions dated January 1,
-2025 through the current database cutoff, January 28, 2026.
+2025 through January 28, 2026. That is the ruleset's supported period,
+even when the underlying transaction database extends beyond it.
 
 The current public export supports six narrowly scoped checks:
 

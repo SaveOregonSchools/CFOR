@@ -1,8 +1,11 @@
 # queries/filer_lookup.py
 # Simple lookup to find filer_id values by filer name.
 
+from contextlib import closing
 from typing import Iterable, List, Tuple
+
 from cfor.common import connect_ro, normalize_search_text, html_escape
+from cfor.queries._limits import row_limit
 
 META = {
     "key": "filer_lookup",
@@ -82,17 +85,9 @@ def render_fields(form) -> str:
     </div>
 
     <div class="hint">
-      Search uses the normalized filer name from the <code>filers</code> table, so capitalization and most punctuation do not matter.
+      Search ignores capitalization and most punctuation. A filer ID may appear under several recorded names.
     </div>
     """
-
-def _to_int(value, default=5000):
-    try:
-        if value is None or str(value).strip() == "":
-            return default
-        return int(value)
-    except Exception:
-        return default
 
 def _like_pattern(search_text: str, search_type: str) -> str:
     if search_type == "starts_with":
@@ -103,24 +98,19 @@ def _like_pattern(search_text: str, search_type: str) -> str:
         return search_text
     return f"%{search_text}%"
 
-def _query(form) -> List[Tuple]:
+def _iter_rows(form, limit=None) -> Iterable[Tuple]:
     f = form or {}
 
     search_text = normalize_search_text(f.get("filer_name", ""))
     search_type = f.get("search_type", "contains")
 
-    max_rows = _to_int(f.get("max_rows"), 5000)
-    max_rows = max(1, min(max_rows, 100000))
-
     if not search_text:
-        return []
+        return
 
     if search_type == "exact":
         where_sql = "filer_norm = ?"
     else:
         where_sql = "filer_norm LIKE ?"
-
-    params = [_like_pattern(search_text, search_type), max_rows]
 
     sql = f"""
     SELECT
@@ -148,28 +138,25 @@ def _query(form) -> List[Tuple]:
     exact = search_text
     starts = f"{search_text}%"
 
+    max_rows = row_limit(f, limit, maximum=100000, zero_as_default=False)
     params = [_like_pattern(search_text, search_type), exact, starts, max_rows]
 
-    conn = connect_ro()
-    rows = conn.execute(sql, params).fetchall()
+    with closing(connect_ro()) as conn:
+        for row in conn.execute(sql, params):
+            yield (*row[:2], fmt_int(row[2]), *row[3:5], fmt_money(row[5]), fmt_money(row[6]))
 
-    formatted = []
-    for r in rows:
-        r = list(r)
 
-        # transaction_count
-        r[2] = fmt_int(r[2])
+def _query(form, limit=None) -> List[Tuple]:
+    return list(_iter_rows(form, limit))
 
-        # money columns
-        r[5] = fmt_money(r[5])
-        r[6] = fmt_money(r[6])
-
-        formatted.append(tuple(r))
-
-    return formatted
 
 def run(form):
     return HEADERS, _query(form)
 
+
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
+
+
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return _iter_rows(form)

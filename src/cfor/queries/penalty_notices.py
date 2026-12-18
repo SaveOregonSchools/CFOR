@@ -153,14 +153,18 @@ def _ensure_table(conn: sqlite3.Connection) -> None:
         )
 
 
-def _query(form) -> List[Tuple]:
+def _iter_rows(form, limit=None) -> Iterable[Tuple]:
     f = form or {}
     clauses: list[str] = []
     params: list[object] = []
 
     filer_name = normalize_search_text(f.get("filer_name", ""))
     if filer_name:
-        clauses.append("(f.filer_norm LIKE ? OR LOWER(p.filer_name) LIKE ?)")
+        clauses.append("""(
+            EXISTS (SELECT 1 FROM filers AS f
+                    WHERE f.filer_id = p.filer_id AND f.filer_norm LIKE ?)
+            OR LOWER(p.filer_name) LIKE ?
+        )""")
         params.extend([f"%{filer_name}%", f"%{(f.get('filer_name') or '').strip().lower()}%"])
 
     filer_ids = parse_id_list(f.get("filer_ids", ""))
@@ -199,11 +203,13 @@ def _query(form) -> List[Tuple]:
 
     max_rows = _to_int(f.get("max_rows"), 2000, 1, 10000)
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
-    params.append(max_rows)
+    params.append(min(limit, max_rows) if limit is not None else max_rows)
 
     conn = connect_ro()
     try:
         _ensure_table(conn)
+        # Each recorded name has its own summary row. Look up context by ID
+        # without multiplying a notice when its filer has changed names.
         rows = conn.execute(
             f"""
             SELECT
@@ -216,24 +222,29 @@ def _query(form) -> List[Tuple]:
                 p.final_order_date,
                 p.violation_month,
                 p.violation_year,
-                COALESCE(f.transaction_count, 0),
-                f.first_tran_date,
-                f.last_tran_date
+                COALESCE((SELECT SUM(f.transaction_count) FROM filers AS f
+                          WHERE f.filer_id = p.filer_id), 0),
+                (SELECT MIN(f.first_tran_date) FROM filers AS f WHERE f.filer_id = p.filer_id),
+                (SELECT MAX(f.last_tran_date) FROM filers AS f WHERE f.filer_id = p.filer_id)
             FROM campaign_finance_penalties AS p
-            LEFT JOIN filers AS f ON f.filer_id = p.filer_id
             {where_sql}
             ORDER BY p.final_order_date DESC, p.case_number DESC
             LIMIT ?
             """,
             params,
-        ).fetchall()
+        )
+        for row in rows:
+            yield (*row[:4], f"{float(row[4]):,.2f}", *row[5:])
     finally:
         conn.close()
 
-    return [
-        (*row[:4], f"{float(row[4]):,.2f}", *row[5:])
-        for row in rows
-    ]
+
+def _query(form, limit=None) -> List[Tuple]:
+    return list(_iter_rows(form, limit))
+
+
+def preview(form, limit):
+    return HEADERS, _query(form, limit)
 
 
 def run(form):
@@ -241,4 +252,4 @@ def run(form):
 
 
 def export_rows(form) -> Iterable[Tuple]:
-    return _query(form)
+    return _iter_rows(form)

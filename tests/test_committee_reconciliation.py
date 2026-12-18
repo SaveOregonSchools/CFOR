@@ -148,7 +148,7 @@ def test_web_preview_export_and_help(db):
     assert b"How it works" in page.data
     form = {"qkey": "committee_reconciliation", "start_date": "2025-01-01", "end_date": "2025-01-31"}
     preview = client.post("/query/committee_reconciliation", data=form)
-    assert b"Preview contains <b>1</b> rows" in preview.data
+    assert b"Preview contains <b>1</b> row " in preview.data
     assert b"Both sides found (same date)" in preview.data
     exported = client.post("/export", data=form)
     assert exported.status_code == 200

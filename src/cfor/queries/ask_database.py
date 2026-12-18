@@ -12,6 +12,8 @@ import urllib.request
 from pathlib import Path
 from typing import Iterable, List, Tuple
 
+from flask import g, has_request_context
+
 from cfor.common import (
     PROJECT_ROOT,
     connect_ro,
@@ -222,10 +224,6 @@ AGGREGATE_FUNCTIONS = {
     "avg", "count", "group_concat", "max", "min", "string_agg", "sum", "total",
 }
 
-_LAST_KEY = None
-_LAST_HEADERS = None
-_LAST_ROWS = None
-
 
 def render_fields(form) -> str:
     f = form or {}
@@ -237,21 +235,24 @@ def render_fields(form) -> str:
       <label><input type="radio" name="sql_mode" value="generate" {'checked' if mode != 'manual' else ''}> <b>Ask a question / generate SQL</b></label>
       <label><input type="radio" name="sql_mode" value="manual" {'checked' if mode == 'manual' else ''}> <b>Validate existing SQL</b></label>
     </div>
-    <div class="row">
+    <div class="row generate-fields">
       <label for="question"><b>Campaign-finance question</b></label><br>
       <textarea id="question" name="question" rows="5" placeholder="Example: Which committees sent the same amount to at least five other committees during 2025?">{html_escape(f.get('question', ''))}</textarea>
     </div>
-    <div class="row">
+    <div class="row manual-fields">
       <label for="manual_sql"><b>Existing SQLite SELECT/WITH query</b></label><br>
-      <textarea id="manual_sql" name="manual_sql" rows="8" placeholder="Used only in Validate existing SQL mode; include LIMIT 500 or fewer.">{html_escape(f.get('manual_sql', ''))}</textarea>
+      <textarea id="manual_sql" name="manual_sql" rows="8" placeholder="Include a numeric LIMIT of 500 or fewer.">{html_escape(f.get('manual_sql', ''))}</textarea>
     </div>
-    <div class="row" style="display:flex; gap:16px; flex-wrap:wrap; align-items:end;">
+    <div class="row generate-fields model-options">
       <label>Ollama model<br><input name="model" value="{html_escape(model)}" style="width:220px;"></label>
-      <label><input type="checkbox" name="generate_only" {'checked' if generate_only else ''}> Generate SQL only; do not run it</label>
+      <label><input type="checkbox" name="generate_only" {'checked' if generate_only else ''}> Generate SQL without running it</label>
     </div>
-    <p class="hint">
-      Only the schema guide and your question are sent to your configured local
-      Ollama server. Query results stay local. CFOR accepts only one SELECT/WITH
+    <p class="hint generate-fields">
+      Ollama receives the schema guide, record scope and question. Repair
+      requests also include SQL and error details. Query results stay local.
+    </p>
+    <p class="hint manual-fields">Manual SQL uses the tables named in the query. No question is sent to Ollama.</p>
+    <p class="hint">CFOR accepts only one SELECT/WITH
       statement using approved tables, requires LIMIT 500 or fewer, opens SQLite
       read-only, and interrupts long-running execution.
     </p>
@@ -927,7 +928,7 @@ def _run_sql(sql: str) -> Tuple[List[str], List[Tuple]]:
 def _result_rows(sql: str, status: str, headers: List[str], rows: List[Tuple]):
     output_headers = ["generated_sql", "sql_status", *headers]
     if not rows:
-        return output_headers, [(sql, status, *["" for _ in headers])]
+        return output_headers, [(sql, status)]  # Metadata only, no synthetic data row.
     return output_headers, [
         (sql if index == 0 else "", status if index == 0 else "", *row)
         for index, row in enumerate(rows)
@@ -1021,10 +1022,12 @@ def _cache_key(form) -> tuple:
 
 
 def run(form):
-    global _LAST_KEY, _LAST_HEADERS, _LAST_ROWS
+    # Share a single generation between export_headers and export_rows in this
+    # request only. Never return another visitor's question or stale data.
     key = _cache_key(form)
-    if key == _LAST_KEY and _LAST_HEADERS is not None and _LAST_ROWS is not None:
-        return _LAST_HEADERS, _LAST_ROWS
+    cached = g.get("ask_result") if has_request_context() else None
+    if cached and cached[0] == key:
+        return cached[1], cached[2]
 
     f = form or {}
     mode = f.get("sql_mode", "generate")
@@ -1049,7 +1052,8 @@ def run(form):
                 question, sql, model, True, record_scope
             )
 
-    _LAST_KEY, _LAST_HEADERS, _LAST_ROWS = key, headers, rows
+    if has_request_context():
+        g.ask_result = key, headers, rows
     return headers, rows
 
 
@@ -1063,5 +1067,5 @@ def export_headers(form):
 def export_rows(form) -> Iterable[Tuple]:
     headers, rows = run(form)
     if headers[:2] == ["generated_sql", "sql_status"]:
-        return [tuple(row[2:]) for row in rows]
+        return [tuple(row[2:]) for row in rows if len(row) > 2]
     return rows
