@@ -1,24 +1,11 @@
-# Hosting CFOR on Brad
+# Hosting CFOR on Linux
 
-**Ready for private staging.** The existing database can move intact. CFOR
-already exposes a Flask application, supports explicit data paths and uses
-[SQLite's portable file format](https://www.sqlite.org/onefile.html). The
-remaining work is to check Brad, configure a private service, verify a
-restored copy and test the proxy. CFOR now requires sign-in. Rehearse
-both roles and the recovery of personal investigations before inviting users.
-
-This assessment used the Windows workspace and the local Brad Server Toolbox
-configuration on December 18, 2026. Brad was never contacted or changed. Its
-installed versions, active routes, free disk and memory, port availability,
-backups and Ollama availability remain unverified.
-
-The original Windows assessment preceded account support. That build
-produced a Python wheel with all 20 modules, templates,
-static assets, rules and AI schema. It passed route, query and CSV checks
-from an isolated extraction. The local browser test also mounted the app
-under `/cfor/` and checked navigation, forms, exports and case creation.
-That verifies application paths. Gunicorn and the actual Nginx configuration
-still need a staging test on Linux.
+CFOR uses [SQLite's portable file format](https://www.sqlite.org/onefile.html).
+You can transfer the existing campaign database, reviews and original source
+files without rebuilding them. The figures below describe one Windows
+installation. Measure your own data and verify the destination before
+cutover. Test both account roles and recovery of personal investigations
+before inviting users.
 
 ## Data to keep
 
@@ -67,7 +54,7 @@ files separately for rebuilds. The August QA report records a successful
   and Gunicorn. The Ubuntu CI workflow targets Python 3.10 and 3.14. Run
   the tests with isolated paths on the target Python and SQLite versions.
   Confirm the current build's Flask, SQLite and query performance before
-  replacing an existing service or adding a dashboard link.
+  replacing an existing service.
 - **Storage.** Set `OR_CF_DB_PATH=/srv/cfor/data/oregon_cf.db` and
   `CFOR_REVIEWS_DB_PATH=/var/lib/cfor/cfor_reviews.db` in the systemd service
   environment before import. The service account needs read access to the
@@ -81,10 +68,10 @@ files separately for rebuilds. The August QA report records a successful
   user (directory `0700`, file `0600`). Restore an existing account snapshot
   with its reviews. On a fresh installation run
   `python -m cfor.access init YOUR_LOGIN` under that user. To share an
-  existing IRS990 directory on Brad, point CFOR to it explicitly and use
+  existing IRS990 directory on the same host, point CFOR to it explicitly and use
   `python -m cfor.access grant YOUR_LOGIN Admin`
   for a permanent identity. Switching directories does not merge existing
-  accounts or transfer personal cases. Never overwrite Brad's account store
+  accounts or transfer personal cases. Never overwrite the existing account store
   with an unrelated Windows backup.
 - **Runtime.** Serve `cfor.web:app` with Gunicorn under systemd on loopback,
   provisionally `127.0.0.1:5180`. Keep debug off. Use a single worker with
@@ -97,18 +84,16 @@ files separately for rebuilds. The August QA report records a successful
   local proxy for [Gunicorn's forwarding headers](https://gunicorn.org/reference/settings/).
   A path prefix alone cannot isolate cookies between apps. If the service
   uses `/cfor/`, test the full mount and trusted `SCRIPT_NAME` independently.
-  Add a toolbox link after verification. The existing `deploy/update-apps.sh`
-  updates IRS990 and OSINT and has no CFOR deployment step.
 - **Optional AI.** Normal searches and manual SQL can run without Ollama.
   Configure `OLLAMA_ENDPOINTS`, `OLLAMA_MODEL` and `OLLAMA_TIMEOUT` separately
-  for a trusted endpoint. On Brad, localhost means Brad. Evidence briefs send
+  for a trusted endpoint. On Linux, localhost refers to the server. Evidence briefs send
   detector details, selected transaction fields and any matched penalty
   record. Test fallback endpoints and timeouts before enabling this feature.
 
 ## Rehearsal, cutover and rollback
 
 1. Check server capacity, runtime, port and existing routes. Save the current
-   dashboard and proxy configuration. Pause Windows imports, review edits
+   proxy configuration. Pause Windows imports, review edits
    and account changes across linked apps. Take a private
    [account snapshot](accounts.md#backup-and-restore).
    Make fresh [SQLite backup snapshots](https://www.sqlite.org/backup.html)
@@ -128,7 +113,7 @@ files separately for rebuilds. The August QA report records a successful
    scope, a transaction lookup, reconciliation, a full CSV, saving and
    reopening a finding, report printing and evidence export. Restart and
    verify persistence. Measure memory and latency with concurrent queries
-   and a large export. Validate Nginx and the other toolbox routes.
+   and a large export. Validate Nginx and check existing routes.
 4. Refresh the snapshots if Windows changed during rehearsal. Activate only
    the verified files and keep one active copy of each writable database.
    Back them up together after cutover and test a restore. For future imports or index changes,
@@ -136,9 +121,9 @@ files separately for rebuilds. The August QA report records a successful
    where applicable. Stop readers before switching copies and restart the
    service. CFOR uses [SQLite immutable mode](https://www.sqlite.org/uri.html)
    which skips file locking and change detection.
-5. To roll back, block access and stop CFOR on Brad. Preserve any new
+5. To roll back, block access and stop CFOR on the server. Preserve any new
    reviews and account changes, coordinate with linked apps and restore
-   the prior proxy and dashboard configuration. If Linux accepted edits,
+   the prior proxy configuration. If Linux accepted edits,
    verify the latest account and review snapshots together on private
    copies before resuming on Windows. Keep the original files until recovery
    is verified. Keep any older build lacking sign-in off the network.

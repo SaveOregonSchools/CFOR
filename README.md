@@ -112,7 +112,7 @@ platforms default to HTTPS. For network use, set `CFOR_AUTH_SECURE=1` and
 use a production server behind a trusted HTTPS proxy.
 
 See [Accounts and investigations](docs/accounts.md) for roles, storage,
-password recovery and backups. [Hosting CFOR on Brad](docs/linux-readiness.md)
+password recovery and backups. [Hosting CFOR on Linux](docs/linux-readiness.md)
 covers Linux readiness and staging checks.
 
 ## Research Console
