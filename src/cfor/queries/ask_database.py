@@ -12,7 +12,13 @@ import urllib.request
 from pathlib import Path
 from typing import Iterable, List, Tuple
 
-from cfor.common import PROJECT_ROOT, connect_ro, html_escape
+from cfor.common import (
+    PROJECT_ROOT,
+    connect_ro,
+    html_escape,
+    transaction_record_scope,
+    transaction_source,
+)
 
 
 def _load_local_env() -> None:
@@ -36,6 +42,7 @@ META = {
         "Ask a plain-English question, inspect the generated SQL, and run a "
         "strictly validated read-only preview through your local Ollama model."
     ),
+    "supports_record_scope": True,
 }
 
 HEADERS = ["question", "status", "generated_sql"]
@@ -61,20 +68,80 @@ def _timeout_setting() -> int:
 
 OLLAMA_TIMEOUT = _timeout_setting()
 
+TRANSACTION_RELATIONS = {
+    "transactions",
+    "transactions_non_deleted",
+    "transactions_all",
+    "v_transactions_analysis",
+    "v_transactions_active",
+    "v_transactions_current_all",
+}
+
+TRANSACTION_COLUMNS = {
+    # Source identity and provenance.
+    "source_record_id", "source_filename", "source_file_order",
+    "source_record_number", "source_line_number", "source_line_end_number",
+    "source_format", "source_encoding", "tran_id", "original_id",
+    "source_transaction_history_id",
+    # Lifecycle, processing, and version scope.
+    "tran_status", "source_status_code", "source_process_status",
+    "source_process_status_code", "is_deleted", "is_complete",
+    "version_count", "version_rank", "is_current_version", "is_superseded",
+    "is_active_current", "is_default_visible", "chain_integrity_flags",
+    # Source, cleaned, and audited dates.
+    "tran_date", "tran_date_source_iso", "tran_date_iso",
+    "attest_date_iso", "review_date_iso", "due_date_iso",
+    "occptn_ltr_date_iso", "filed_date_iso", "exp_date_iso",
+    "examination_letter_date_iso", "examination_due_date_iso",
+    "amendment_review_date_iso", "source_update_date_iso",
+    "tran_date_was_corrected", "tran_date_quality",
+    "tran_date_correction_method", "tran_date_correction_confidence",
+    "tran_date_correction_note",
+    # Parties, classification, amounts, and filing people.
+    "filer_id", "filer", "filer_norm", "contributor_payee",
+    "contributor_payee_committee_id", "contributor_payee_norm",
+    "contributor_payee_name_norm", "book_type", "subtype",
+    "source_transaction_type", "source_transaction_type_code",
+    "source_subtype_code", "transaction_direction",
+    "is_committee_transaction", "is_misc_transaction", "amount_num",
+    "aggregate_amount_num", "attest_by_name", "filed_by_name",
+    "review_by_name",
+    # Descriptive, location, and quality fields.
+    "purpose_codes", "purp_desc", "purpose_desc_norm", "source_note",
+    "source_payment_method", "source_payment_method_code", "occptn_txt",
+    "occupation_norm", "emp_name", "emp_name_norm", "addr_line1",
+    "addr_line2", "city", "state", "zip", "zip5", "county",
+    "source_country", "is_oregon", "is_out_of_state", "address_full_norm",
+    "quality_flags", "has_amount_issue", "text_repair_count",
+    "text_undefined_byte_count",
+}
+
 APPROVED_COLUMNS = {
-    "transactions": {
-        "source_line_number", "tran_id", "original_id", "tran_status",
-        "tran_date_iso", "filed_date_iso", "due_date_iso", "attest_date_iso",
-        "filer_id", "filer", "filer_norm", "contributor_payee",
-        "contributor_payee_committee_id", "contributor_payee_norm",
-        "contributor_payee_name_norm", "book_type", "subtype",
-        "transaction_direction", "is_committee_transaction",
-        "is_misc_transaction", "amount_num", "aggregate_amount_num",
-        "attest_by_name", "filed_by_name", "review_by_name", "purpose_codes",
-        "purp_desc", "purpose_desc_norm", "occptn_txt", "occupation_norm",
-        "emp_name", "emp_name_norm", "addr_line1", "addr_line2", "city",
-        "state", "zip", "zip5", "county", "is_oregon", "is_out_of_state",
-        "address_full_norm",
+    **{relation: TRANSACTION_COLUMNS for relation in TRANSACTION_RELATIONS},
+    "source_file_manifest": {
+        "source_file_order", "source_filename", "source_path", "source_format",
+        "source_encoding", "delimiter", "quotechar", "source_bytes", "sha256",
+        "header_count", "header_matches_expected", "data_rows_read", "valid_rows",
+        "rejected_rows",
+    },
+    "transactions_raw": {
+        "source_record_id", "source_filename", "source_file_order",
+        "source_record_number", "source_line_number", "source_line_end_number",
+        "source_format", "source_encoding", "tran_rsn", "tran_rsn_orig",
+        "tran_hist_rsn", "cestat_cd", "stat_descr", "procstat_cd",
+        "proc_status_descr", "tran_date", "tran_amt", "agate_amt", "filer_id",
+        "filer_name", "cont_payee_name", "cont_cmitee_id", "trantype_cd",
+        "trantype_descr", "subtype_cd", "subtype_descr", "note_txt", "update_date",
+    },
+    "transaction_date_corrections": {
+        "source_record_id", "tran_id", "original_id", "source_filename",
+        "source_line_number", "original_value", "original_iso", "effective_iso",
+        "correction_applied", "method", "confidence", "evidence_tran_id", "note",
+    },
+    "transaction_date_field_issues": {
+        "date_issue_id", "source_record_id", "tran_id", "field_name", "raw_value",
+        "parsed_iso", "effective_iso", "correction_applied", "method",
+        "confidence", "evidence", "issue_type", "note",
     },
     "filers": {
         "filer_id", "filer", "filer_norm", "transaction_count",
@@ -102,16 +169,43 @@ APPROVED_COLUMNS = {
         "corroborated_by_other_committee",
     },
     "committee_filing_people": {
-        "committee_id", "committee_name", "person_name", "person_name_norm",
-        "relationship_type", "first_transaction_date", "last_transaction_date",
+        "filing_person_id", "committee_id", "committee_name", "person_name",
+        "person_name_norm", "relationship_type", "relationship_detail",
+        "source_type", "first_transaction_date", "last_transaction_date",
         "filing_record_count",
+    },
+    "committee_statements": {
+        "statement_id", "committee_id", "committee_name", "committee_type",
+        "status", "statement_type", "effective_at", "expiration_at",
+        "election", "office_district_position", "candidate_party",
+        "source_filename", "source_first_row_number",
+    },
+    "committee_statement_people": {
+        "statement_person_id", "statement_id", "person_name",
+        "person_name_norm", "role", "source_first_row_number",
+        "source_occurrences",
+    },
+    "v_current_committee_statements": {
+        "statement_id", "committee_id", "committee_name", "committee_type",
+        "status", "statement_type", "effective_at", "expiration_at",
+        "election", "office_district_position", "candidate_party",
+        "source_filename", "source_first_row_number",
+    },
+    "v_committee_statement_history": {
+        "statement_id", "committee_id", "committee_name", "committee_type",
+        "status", "statement_type", "effective_at", "expiration_at",
+        "election", "office_district_position", "candidate_party",
+        "person_name", "person_name_norm", "role", "source_occurrences",
+        "source_filename",
     },
     "campaign_finance_penalties": {
         "case_number", "filer_name", "filer_id", "violation", "penalty_amount",
         "status", "final_order_date", "violation_month", "violation_year",
         "source_filename", "imported_at",
     },
-    "purpose_codes": {"tran_id", "purpose_code", "purpose_code_norm"},
+    "purpose_codes": {
+        "source_record_id", "tran_id", "purpose_code", "purpose_code_norm"
+    },
 }
 APPROVED_TABLES = set(APPROVED_COLUMNS)
 
@@ -459,7 +553,10 @@ def _repair_missing_filer_id(sql: str, error: str) -> str | None:
             continue
         alias, name_column = column
         table = alias_to_table.get(alias) if alias else None
-        if table in {"filers", "transactions"} and name_column == "filer":
+        if (
+            (table == "filers" or table in TRANSACTION_RELATIONS)
+            and name_column == "filer"
+        ):
             source = (alias or table, name_column)
             break
         if table == "campaign_finance_penalties" and name_column == "filer_name":
@@ -703,12 +800,25 @@ def _call_messages(messages: list[dict], model: str) -> Tuple[str, str]:
     return "error", "Could not get a usable response from Ollama.\n" + "\n".join(errors)
 
 
-def _generate(question: str, model: str) -> Tuple[str, str]:
+def _transaction_scope_instruction(record_scope: str) -> str:
+    relation = transaction_source({"record_scope": record_scope})
+    return (
+        f"The user selected '{relation}' as the transaction record relation. "
+        f"Whenever the query reads transaction records, use exactly '{relation}' "
+        "and do not substitute another transaction table or view with a broader "
+        "or narrower record scope."
+    )
+
+
+def _generate(
+    question: str, model: str, record_scope: str = "default"
+) -> Tuple[str, str]:
     system = f"""
 You are an expert SQLite SQL generator for an Oregon campaign-finance research database.
 Convert the user's question into exactly one SQLite SELECT or WITH query.
 Return SQL only: no explanation, markdown, or backticks.
 Use only the schema guide. Always include a numeric LIMIT of 500 or fewer.
+{_transaction_scope_instruction(record_scope)}
 Prefer v_committee_money_edges for committee-to-committee movement so matching reports are not double-counted.
 When the user specifically asks for contributions, use Cash Contribution plus
 In-Kind Contribution rather than treating every money_in receipt as a contribution.
@@ -732,11 +842,18 @@ SCHEMA GUIDE:
     )
 
 
-def _repair(question: str, sql: str, error: str, model: str) -> Tuple[str, str]:
+def _repair(
+    question: str,
+    sql: str,
+    error: str,
+    model: str,
+    record_scope: str = "default",
+) -> Tuple[str, str]:
     system = f"""
 Repair one SQLite query for the CFOR database. Return SQL only, with no markdown
 or explanation. It must be a single SELECT/WITH statement using only the schema
 guide and must include LIMIT 500 or fewer.
+{_transaction_scope_instruction(record_scope)}
 Use only table aliases declared in FROM or JOIN and re-check every selected
 column against the schema guide.
 Whenever rows identify filers or committees by name, include filer_id as the
@@ -817,12 +934,20 @@ def _result_rows(sql: str, status: str, headers: List[str], rows: List[Tuple]):
     ]
 
 
-def _validated_run(question: str, sql: str, model: str, allow_repair: bool):
+def _validated_run(
+    question: str,
+    sql: str,
+    model: str,
+    allow_repair: bool,
+    record_scope: str = "default",
+):
     valid, message, sql, repaired = _validate_with_known_repairs(
         sql, allow_repair=allow_repair
     )
     if not valid and allow_repair:
-        repair_status, replacement = _repair(question, sql, message, model)
+        repair_status, replacement = _repair(
+            question, sql, message, model, record_scope
+        )
         if repair_status == "ok":
             valid, message, replacement, local_repaired = _validate_with_known_repairs(
                 replacement, allow_repair=True
@@ -850,7 +975,9 @@ def _validated_run(question: str, sql: str, model: str, allow_repair: bool):
                 except Exception as local_error:
                     first_error = f"{type(local_error).__name__}: {local_error}"
                     sql = replacement
-        repair_status, replacement = _repair(question, sql, first_error, model)
+        repair_status, replacement = _repair(
+            question, sql, first_error, model, record_scope
+        )
         if repair_status == "ok":
             valid2, message2, replacement, _ = _validate_with_known_repairs(
                 replacement, allow_repair=True
@@ -889,6 +1016,7 @@ def _cache_key(form) -> tuple:
         (f.get("manual_sql") or "").strip(),
         (f.get("model") or OLLAMA_MODEL).strip(),
         f.get("generate_only") in {True, "true", "on", "1"},
+        transaction_record_scope(f),
     )
 
 
@@ -904,6 +1032,7 @@ def run(form):
     manual_sql = (f.get("manual_sql") or "").strip()
     model = (f.get("model") or OLLAMA_MODEL).strip()
     generate_only = f.get("generate_only") in {True, "true", "on", "1"}
+    record_scope = transaction_record_scope(f)
 
     if mode == "manual":
         headers, rows = _validated_run("Manual SQL", manual_sql, model, False)
@@ -912,11 +1041,13 @@ def run(form):
     elif not model:
         headers, rows = HEADERS, [(question, "error", "Set OLLAMA_MODEL or enter a model name.")]
     else:
-        status, sql = _generate(question, model)
+        status, sql = _generate(question, model, record_scope)
         if status != "ok" or generate_only:
             headers, rows = HEADERS, [(question, status, sql)]
         else:
-            headers, rows = _validated_run(question, sql, model, True)
+            headers, rows = _validated_run(
+                question, sql, model, True, record_scope
+            )
 
     _LAST_KEY, _LAST_HEADERS, _LAST_ROWS = key, headers, rows
     return headers, rows

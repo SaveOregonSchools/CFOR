@@ -2,7 +2,14 @@
 # General transaction search for the Oregon Campaign Finance database.
 
 from typing import Iterable, List, Tuple, Optional
-from cfor.common import connect_ro, normalize_search_text, normalize_name, parse_id_list, html_escape
+from cfor.common import (
+    connect_ro,
+    html_escape,
+    normalize_name,
+    normalize_search_text,
+    parse_id_list,
+    transaction_source,
+)
 
 META = {
     "key": "transactions_search",
@@ -12,6 +19,7 @@ META = {
         "date range, subtype, amount range, employer, occupation, state, city, ZIP, address parts, "
         "committee transaction flag, out-of-state flag, and miscellaneous transaction flag."
     ),
+    "supports_record_scope": True,
 }
 
 HEADERS = [
@@ -39,6 +47,9 @@ HEADERS = [
     "purpose_desc",
     "filed_date_iso",
     "source_line_number",
+    "source_process_status",
+    "is_deleted",
+    "is_complete",
 ]
 META["headers"] = HEADERS
 
@@ -319,19 +330,19 @@ def _build_where(form):
     changed_transactions = _yn(f.get("changed_transactions"))
     if changed_transactions is not None:
         if changed_transactions == 1:
-            clauses.append("""
+            clauses.append(f"""
                 ORIGINAL_ID IN (
                     SELECT ORIGINAL_ID
-                    FROM transactions
+                    FROM transactions_all
                     GROUP BY ORIGINAL_ID
                     HAVING COUNT(*) > 1
                 )
             """)
         else:
-            clauses.append("""
+            clauses.append(f"""
                 ORIGINAL_ID IN (
                     SELECT ORIGINAL_ID
-                    FROM transactions
+                    FROM transactions_all
                     GROUP BY ORIGINAL_ID
                     HAVING COUNT(*) = 1
                 )
@@ -400,8 +411,11 @@ SELECT
     PURPOSE_CODES AS purpose_codes,
     PURP_DESC AS purpose_desc,
     filed_date_iso,
-    source_line_number
-FROM transactions
+    source_line_number,
+    source_process_status,
+    is_deleted,
+    is_complete
+FROM {transaction_source} AS transactions
 """
 
 def _query(form) -> List[Tuple]:
@@ -409,7 +423,12 @@ def _query(form) -> List[Tuple]:
     max_rows = _to_int((form or {}).get("max_rows"), 5000) or 5000
     max_rows = max(1, min(max_rows, 1048000))
 
-    sql = _SQL_SELECT + "\n" + where_sql + "\nORDER BY tran_date_iso DESC, amount_num DESC, TRAN_ID DESC\nLIMIT ?"
+    sql = (
+        _SQL_SELECT.format(transaction_source=transaction_source(form))
+        + "\n"
+        + where_sql
+        + "\nORDER BY tran_date_iso DESC, amount_num DESC, TRAN_ID DESC\nLIMIT ?"
+    )
     params = params + [max_rows]
 
     conn = connect_ro()
@@ -420,8 +439,8 @@ def _query(form) -> List[Tuple]:
         r = list(r)
 
         # money columns
+        r[9] = fmt_money(r[9])
         r[10] = fmt_money(r[10])
-        r[11] = fmt_money(r[11])
 
         formatted.append(tuple(r))
 

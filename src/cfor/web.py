@@ -794,6 +794,19 @@ QUERY_HTML = LAYOUT_START + """
   <input type="hidden" name="qkey" value="{{ qkey }}">
   <div class="query-card">
     {{ registry[qkey].render_fields(form or {}) | safe }}
+    {% if registry[qkey].META.get('supports_record_scope') %}
+      {% set scope_default = registry[qkey].META.get('default_record_scope', 'default') %}
+      <div class="row" style="margin-top:14px;">
+        <label for="record_scope"><b>Transaction record scope</b><br>
+          <select name="record_scope" id="record_scope" style="min-width:320px;">
+            <option value="default" {% if (form or {}).get('record_scope', scope_default) == 'default' %}selected{% endif %}>Complete, non-deleted records{% if scope_default == 'default' %} (default){% endif %}</option>
+            <option value="non_deleted" {% if (form or {}).get('record_scope', scope_default) == 'non_deleted' %}selected{% endif %}>Include non-complete records{% if scope_default == 'non_deleted' %} (default){% endif %}</option>
+            <option value="all" {% if (form or {}).get('record_scope', scope_default) == 'all' %}selected{% endif %}>Include all records, including deleted{% if scope_default == 'all' %} (default for this module){% endif %}</option>
+          </select>
+        </label>
+        <div class="hint">{{ registry[qkey].META.get('record_scope_hint', 'Broader scopes preserve source records that are normally hidden from analysis.') }}</div>
+      </div>
+    {% endif %}
   </div>
 
   <div class="toolbar" style="margin-top:12px;">

@@ -2,7 +2,13 @@
 # Year-by-year filer summary with one amount column per transaction subtype.
 
 from typing import Iterable, List, Tuple
-from cfor.common import connect_ro, normalize_search_text, parse_id_list, html_escape
+from cfor.common import (
+    connect_ro,
+    html_escape,
+    normalize_search_text,
+    parse_id_list,
+    transaction_source,
+)
 
 META = {
     "key": "filer_year_summary",
@@ -11,6 +17,7 @@ META = {
         "Shows one row per filer_id per transaction year. Uses the filer name from the latest "
         "transaction in that year and sums transaction amounts by subtype."
     ),
+    "supports_record_scope": True,
 }
 
 HEADERS = [
@@ -165,7 +172,7 @@ WITH base AS (
         filed_date_iso,
         SUBTYPE,
         amount_num
-    FROM transactions
+    FROM {transaction_source}
     {where_sql}
 ),
 
@@ -264,7 +271,10 @@ def _query(form) -> List[Tuple]:
     max_rows = _to_int((form or {}).get("max_rows"), 100000) or 100000
     max_rows = max(1, min(max_rows, 1048000))
 
-    sql = _SQL_TEMPLATE.format(where_sql=where_sql)
+    sql = _SQL_TEMPLATE.format(
+        where_sql=where_sql,
+        transaction_source=transaction_source(form),
+    )
     params.append(max_rows)
 
     conn = connect_ro()

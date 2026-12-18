@@ -8,7 +8,10 @@ import sqlite3
 import time
 from pathlib import Path
 
-from cfor.investigation_schema import create_investigation_tables
+from cfor.investigation_schema import (
+    create_investigation_tables,
+    resolve_transaction_analysis_source,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -38,13 +41,19 @@ def main() -> None:
         conn.execute("PRAGMA temp_store=MEMORY")
         conn.execute("PRAGMA cache_size=-200000")
 
-        transaction_table = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transactions'"
-        ).fetchone()
-        if transaction_table is None:
-            raise SystemExit("Database is missing the transactions table.")
+        try:
+            transaction_source = resolve_transaction_analysis_source(conn)
+        except RuntimeError as exc:
+            raise SystemExit(str(exc)) from exc
+        source_kind = conn.execute(
+            "SELECT type FROM sqlite_master WHERE name = ?",
+            (transaction_source,),
+        ).fetchone()[0]
 
-        print("Building canonical committee-money data...")
+        print(
+            "Building canonical committee-money data from "
+            f"{transaction_source} ({source_kind})..."
+        )
         counts = create_investigation_tables(conn)
         conn.execute("ANALYZE")
 

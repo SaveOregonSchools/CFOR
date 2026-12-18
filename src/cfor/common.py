@@ -8,6 +8,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DB = PROJECT_ROOT / "data" / "oregon_cf.db"
 DB_PATH = Path(os.getenv("OR_CF_DB_PATH", str(DEFAULT_DB))).expanduser()
 
+TRANSACTION_RECORD_SCOPES = {
+    "default": "transactions",
+    "non_deleted": "transactions_non_deleted",
+    "all": "transactions_all",
+}
+
 
 def current_db_path() -> str:
     return str(DB_PATH)
@@ -29,6 +35,18 @@ def connect_ro() -> sqlite3.Connection:
         pass
 
     return conn
+
+
+def transaction_record_scope(form=None, default: str = "default") -> str:
+    """Return the allowlisted transaction-record scope requested by a query."""
+    fallback = default if default in TRANSACTION_RECORD_SCOPES else "default"
+    value = str((form or {}).get("record_scope", fallback) or fallback).strip()
+    return value if value in TRANSACTION_RECORD_SCOPES else fallback
+
+
+def transaction_source(form=None, default: str = "default") -> str:
+    """Return a trusted SQLite relation for the requested transaction scope."""
+    return TRANSACTION_RECORD_SCOPES[transaction_record_scope(form, default)]
 
 
 def normalize_search_text(text: str) -> str:

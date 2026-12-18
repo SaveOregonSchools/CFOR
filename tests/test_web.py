@@ -35,7 +35,10 @@ def test_home_lists_modules_and_data_details(web) -> None:
     assert b"About the data" in response.data
     assert b"Public Records Request" in response.data
     assert b"January 28, 2026" in response.data
-    assert response.data.count(b'class="module-button"') == 18
+    assert b"Committee Statement History" in response.data
+    assert b'href="/query/committee_statement_history"' in response.data
+    assert b'href="/query/committee_reconciliation"' in response.data
+    assert response.data.count(b'class="module-button"') == 20
     assert b"Open Investigation Dashboard" in response.data
     assert b'class="home-overview"' in response.data
     assert b'aria-label="Home"' not in response.data
@@ -64,10 +67,24 @@ def test_query_page_has_branding_footer_and_no_data_details(web) -> None:
     assert b"Examples to try" in response.data
     assert b"Tips and limitations" in response.data
     assert response.data.count(b'class="help-example"') >= 2
+    assert b'name="record_scope"' in response.data
+    assert b'Complete, non-deleted records (default)' in response.data
+    assert b'Include non-complete records' in response.data
+    assert b'Include all records, including deleted' in response.data
 
     html = response.get_data(as_text=True)
     assert html.index('class="home-link"') < html.index("<h1>")
     assert html.index("<h1>") < html.index('class="brand-link"')
+
+    filer_lookup = web.app.test_client().get("/query/filer_lookup")
+    assert b'name="record_scope"' not in filer_lookup.data
+
+
+def test_amended_chain_page_defaults_to_all_history(web) -> None:
+    response = web.app.test_client().get("/query/amended_transaction_chains")
+    assert response.status_code == 200
+    assert b'value="all" selected' in response.data
+    assert b'Include all records, including deleted (default for this module)' in response.data
 
 
 def test_every_query_module_has_complete_tailored_help(web) -> None:

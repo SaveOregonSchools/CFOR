@@ -151,8 +151,9 @@ def render_fields(form) -> str:
     <p class="hint"><b>Derived-data status:</b> {html_escape(_schema_summary())}</p>
     <p class="hint">
       The score ranks patterns for human review. A shared filing person is based on
-      transaction attestation or filing names and does not establish a shared treasurer,
-      common control, or a violation. Scoring combines the pattern type, amount
+      transaction attestations or a recorded Statement of Organization role active
+      during the pattern dates. It does not establish a shared treasurer, common
+      control, or a violation. Scoring combines the pattern type, amount
       similarity, time proximity, shared filing-person clues, and corroborating reports.
       Penalty notices are displayed only as context and never increase the score.
     </p>
@@ -414,7 +415,7 @@ def _shared_filing_people(
         f"""
         SELECT MAX(person_name), COUNT(DISTINCT committee_id) AS committee_count
         FROM committee_filing_people
-        WHERE relationship_type = 'attester'
+        WHERE relationship_type IN ('attester', 'statement_role')
           AND committee_id IN ({placeholders})
           AND first_transaction_date <= ?
           AND last_transaction_date >= ?

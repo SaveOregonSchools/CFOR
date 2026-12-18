@@ -425,7 +425,7 @@ def _shared_people(
         f"""
         SELECT MAX(person_name), COUNT(DISTINCT committee_id)
         FROM committee_filing_people
-        WHERE relationship_type = 'attester'
+        WHERE relationship_type IN ('attester', 'statement_role')
           AND committee_id IN ({placeholders})
           AND first_transaction_date <= ?
           AND last_transaction_date >= ?

@@ -18,6 +18,69 @@ def _example(title, settings, look_for):
 
 
 MODULE_HELP = {
+    "committee_reconciliation": _entry(
+        "Compare both sides of committee cash transfers within a selected date range.",
+        [
+            "Enter inclusive start and end dates and optionally a committee ID on either side. Set the day window to zero for same-date checks or up to 30 for nearby-date candidates.",
+            "Uses Cash Expenditure and Cash Contribution reports from the derived current-version committee ledger, matching directed committee IDs and amounts to the cent.",
+            "At least one report must be in the selected range. Counterparts can be outside it within the day window; competing reports outside the range are also checked.",
+            "A pair is shown together only when each report has exactly one candidate. Different dates produce a possible match; competing candidates remain ambiguous and list their transaction IDs.",
+            "Filter by result status or export CSV. Matching uses all eligible reports before the result-row limit is applied, so a small preview cannot manufacture missing counterparts.",
+        ],
+        [
+            "Checking whether a PAC's reported payment has a corresponding recipient contribution.",
+            "Finding recipient contributions whose sender expenditures are not found.",
+            "Reviewing duplicate amounts and date differences without assigning the same report to multiple transfers.",
+        ],
+        [
+            _example(
+                "Compare both sides for one committee",
+                ["Committee ID: 14935", "Start date: 2025-01-01", "End date: 2025-12-31", "Search within this many days: 7", "Results: All results"],
+                "Compare expenditure and contribution IDs, dates, and amounts. Different dates need review even when the pair is unique.",
+            ),
+            _example(
+                "Find reports needing follow-up across committees",
+                ["Committee ID: blank", "Start date: 2025-10-01", "End date: 2025-10-31", "Results: Opposite report not found"],
+                "Check the underlying reports and dataset coverage. Repeat with Multiple possible pairings to review unresolved candidate lists.",
+            ),
+        ],
+        [
+            "Not found describes the loaded data and chosen window, not a finding that a committee failed to file. Unequal amounts are not matched.",
+            "Explicit committee IDs are required. Missing-ID, undated, zero/negative, in-kind, loan, refund, and other non-cash-type records are outside this check. Split or combined payments are not paired.",
+            "Both IDs must appear in the loaded filer data for a match assessment. This does not independently verify PAC classification or registration on a historical date.",
+            "The ledger reflects its last build. Rebuild investigation data after importing transactions; current Complete, non-deleted transaction versions are used by modern database builds.",
+            "Identical reports are corroboration rather than proof of a transfer's identity. No ambiguous candidate is consumed as a match, even if one candidate has the same date.",
+        ],
+    ),
+    "committee_statement_history": _entry(
+        "Search approved Oregon Statement of Organization snapshots and their named roles.",
+        [
+            "Filter by committee ID or name, person, role, statement type, or effective date.",
+            "Use the current-only option for snapshots with no recorded expiration in the extract.",
+            "Rows represent person-role entries, so one statement normally appears more than once.",
+        ],
+        [
+            "Reviewing recorded treasurer, signer, director, candidate, or filer histories.",
+            "Finding a name recorded on statements for more than one committee.",
+            "Checking the election, office, or party fields captured on a committee snapshot.",
+        ],
+        [
+            _example(
+                "Review one committee's history",
+                ["Committee ID(s): 14935", "Maximum rows: 250"],
+                "Order the effective timestamps and compare roles across original, amendment, and discontinuation snapshots.",
+            ),
+            _example(
+                "Find committees sharing a recorded person",
+                ["Person name contains: Steve McCoid", "Recorded role: Treasurer"],
+                "Compare committee IDs and recorded intervals; verify identity before treating a name match as the same person.",
+            ),
+        ],
+        [
+            "Effective and expiration timestamps describe approved snapshots, not the date an underlying change happened.",
+            "A repeated name or shared role is a research clue and does not prove common control.",
+        ],
+    ),
     "address_search": _entry(
         "Find transactions through pieces of the contributor or payee address, "
         "including normalized address text that tolerates common punctuation and "
@@ -141,8 +204,9 @@ MODULE_HELP = {
             "a later transaction identifier to the changed version.",
             "CFOR returns the chain together so amounts, dates, names, addresses, "
             "purposes, and filing details can be compared.",
-            "Filters identify matching chains; they do not hide the other versions "
-            "within a selected chain.",
+            "The module defaults to full source history. Transaction filters identify "
+            "matching chains without hiding their other versions; the record-scope "
+            "selector can deliberately narrow which versions are displayed.",
         ],
         [
             "Understanding why a transaction changed or disappeared from a current-only view.",
@@ -570,8 +634,8 @@ MODULE_HELP = {
             "Select one or more filer IDs and either one rule or all currently actionable rules.",
             "Each result states the evidence, fields to review, rule version, official citation, "
             "and facts the export cannot establish.",
-            "Rules that require committee histories, election classifications, deposit dates, "
-            "or future-effective law remain visible but disabled.",
+            "Rules that require underlying change dates, election classifications, deposit "
+            "dates, or future-effective law remain visible but disabled.",
         ],
         [
             "Screening recorded filing dates against ORESTAR's recorded due dates.",

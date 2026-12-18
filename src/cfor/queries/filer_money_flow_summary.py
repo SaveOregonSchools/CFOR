@@ -1,12 +1,19 @@
 # queries/filer_money_flow_summary.py
 
 from typing import Iterable, List, Tuple
-from cfor.common import connect_ro, normalize_search_text, parse_id_list, html_escape
+from cfor.common import (
+    connect_ro,
+    html_escape,
+    normalize_search_text,
+    parse_id_list,
+    transaction_source,
+)
 
 META = {
     "key": "filer_money_flow_summary",
     "name": "Filer Money Flow Summary",
     "description": "Enter one or more filer IDs, choose money in or money out, and summarize totals by contributor/payee.",
+    "supports_record_scope": True,
 }
 
 HEADERS = [
@@ -85,6 +92,7 @@ def _to_int(v, default=5000):
 
 def _query(form) -> List[Tuple]:
     f = form or {}
+    source = transaction_source(f)
     clauses = []
     params = []
 
@@ -128,7 +136,7 @@ def _query(form) -> List[Tuple]:
         transaction_direction,
         COUNT(*) AS transaction_count,
         SUM(amount_num) AS total_amount
-    FROM transactions
+    FROM {source}
     {where_sql}
     GROUP BY
         FILER_ID,

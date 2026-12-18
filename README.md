@@ -1,6 +1,6 @@
 # CFOR
 
-CFOR (Campaign Finance for Oregon, pronounced “see-fore”) is a local web application for searching, analyzing, and investigating Oregon campaign finance data. It provides focused queries for transactions, filers, contributors and payees, addresses, committee transfers, amended transactions, Oregon penalty notices, explainable money-movement and reporting patterns, saved investigation cases, and optional natural-language database questions through a local Ollama model.
+CFOR (Campaign Finance for Oregon, pronounced “see-fore”) is a local web application for searching, analyzing, and investigating Oregon campaign finance data. It provides focused queries for transactions, filers, contributors and payees, addresses, committee transfers, amended transactions, committee Statement of Organization history, Oregon penalty notices, explainable money-movement and reporting patterns, saved investigation cases, and optional natural-language database questions through a local Ollama model.
 
 The application reads a local SQLite database in read-only mode. Campaign finance data and generated exports are intentionally not stored in this repository.
 
@@ -51,6 +51,26 @@ Download the CSV export from Oregon's [Campaign Finance Penalty Notices dataset]
 Pass `--input` to select a different file. The importer validates the nine-column Oregon schema, rejects duplicate case numbers, and replaces the rebuildable `campaign_finance_penalties` table. The source CSV and generated database remain excluded from Git.
 
 Penalty notices are enforcement context, not CFOR findings. Oregon's dataset begins with January 2023 cases and is updated monthly after final orders. Always read the case status: cases may be paid, waived, under the assessment threshold, closed with no violation, assessed, or referred to collections.
+
+### Import Statements of Organization
+
+Place the Oregon Secretary of State public-records CSV in `imports/Statements`
+and run:
+
+```powershell
+.venv\Scripts\python scripts\import_statements_of_organization.py
+```
+
+The importer selects the newest CSV in that directory unless `--input` is
+provided. It validates the delivered twelve-column schema, trims padding,
+deduplicates exact repeated role rows, records source provenance and QA notes,
+and replaces the rebuildable committee-statement history tables. By default it
+also rebuilds investigation data so shared-person clues can use Statement of
+Organization roles recorded during the dates being examined.
+
+The source contains approved snapshots and effective/expiration timestamps. It
+does not establish when the underlying officer, account, or election change
+occurred, so CFOR retains the cited organization-deadline rule as deferred.
 
 ## Run
 
@@ -116,17 +136,35 @@ The evidence-brief prompt requires the model to separate observations from infer
 
 ## Build a database
 
-Obtain a transaction export from the Oregon Secretary of State, then run:
+Obtain a transaction export from the Oregon Secretary of State. The builder
+accepts one file, several files, a glob, or a directory containing CSV/TXT
+parts. Validate first and build to a new sibling database before replacing the
+database used by the app:
 
 ```powershell
 .venv\Scripts\python scripts\build_database.py `
-  --input "C:\path\to\transactions.txt" `
-  --db "data\oregon_cf.db" `
-  --replace `
-  --encoding latin-1
+  --input "C:\path\to\Transactions" `
+  --db "data\oregon_cf_new.db" `
+  --scan-only
+
+.venv\Scripts\python scripts\build_database.py `
+  --input "C:\path\to\Transactions" `
+  --db "data\oregon_cf_new.db" `
+  --supplemental-from "data\oregon_cf.db"
 ```
 
-Use `--scan-only` first to validate a new source file. The builder also produces a QA report and logs malformed rows. Run `python scripts\optimize_indexes.py --db data\oregon_cf.db` if indexes need to be refreshed separately.
+The builder auto-detects the legacy public export and the 84-column full
+database extract, preserves every raw field and source-file hash, audits date
+corrections, retains deleted and non-complete records, and promotes the staged
+database only after row-count and integrity checks pass. Normal query tools use
+the current Complete, non-deleted version of each transaction chain by default;
+selected explorer modules offer a record-scope selector for current
+non-complete records or the full source history (including deletions). The
+Changed / Amended Transaction Chains module defaults to full history so its
+results include every supplied version; its selector can narrow the displayed
+rows without changing how a changed chain is identified. Run
+`python scripts\optimize_indexes.py --db data\oregon_cf.db` if indexes need to
+be refreshed separately.
 
 ## Development
 
@@ -138,6 +176,21 @@ The query modules live in `src/cfor/queries`. Each module supplies metadata, for
 
 ### Investigation Patterns
 
+**Committee Transaction Reconciliation** compares cash expenditures and cash
+contributions using directed committee IDs and equal amounts to the cent.
+Choose an inclusive date range, an optional committee ID on either side, and
+a date window (default seven days; zero requires the same date). Results show
+both report IDs, dates, and amounts for uniquely reciprocal pairs, distinguish
+different-date candidates, and retain ambiguous or unmatched reports for review.
+Counterparts and competing reports outside the selected range are considered
+within the matching window. Matching precedes result limits and status filters.
+
+This module reads the derived committee ledger; rebuild investigation data after
+transaction imports. Missing committee IDs, undated/nonpositive amounts, and
+non-cash transaction types are outside its scope. Both IDs must appear in filer
+data, which does not independently verify historical PAC registration. A report
+not found is a data/search observation, not a conclusion about filing compliance.
+
 The Investigation Patterns module detects return flows, two-step committee
 paths, and three-committee cycles. The Committee Activity Patterns module adds
 rapid outbound hub/spoke dispersal, repeated-amount bursts to multiple
@@ -145,7 +198,8 @@ committees, and year-over-year transfer activity shifts. Cross-Committee
 Coordination Patterns adds synchronized equal-amount transfers, converging
 funding bursts, and rapid pass-through/dispersal observations. These modules
 rank patterns using transparent features such as timing, amount similarity,
-counterparties, corroborating reports, and shared transaction-filing names.
+counterparties, corroborating reports, and shared transaction-attestation or
+Statement of Organization names.
 
 Reporting & Compliance Review applies the versioned observational ruleset in
 `src/cfor/rules/reporting_observations_v1.json` to recorded filing delays,
@@ -190,9 +244,9 @@ election-window deadlines, Statement of Organization deadlines, limited-
 expenditure certificates, legislative-session reporting, independent-
 expenditure reporting, campaign-account deposit timing, and contribution-limit
 rules that become operative in 2027. CFOR will not activate them until the
-needed committee histories, election classifications/calendars, deposit dates,
-or reliable transaction classifications are available and the applicable law
-version has been verified.
+needed underlying change dates, election classifications/calendars, deposit
+dates, or reliable transaction classifications are available and the applicable
+law version has been verified.
 
 Results are research leads for human review; they do not establish common
 control, improper conduct, or a violation of law. Historical penalty totals are
@@ -200,7 +254,7 @@ shown only as context and do not increase a pattern's interest score.
 
 ## Data and attribution
 
-The initial working transaction database was derived from Oregon Secretary of State campaign finance data obtained through a public records request dated January 28, 2026. The optional penalty table comes from Oregon's public Campaign Finance Penalty Notices dataset. Users are responsible for obtaining, validating, and updating their own source data. CFOR is not affiliated with or endorsed by the Oregon Secretary of State.
+The initial working transaction database was derived from Oregon Secretary of State campaign finance data obtained through a public records request dated January 28, 2026. The optional Statement of Organization history is derived from an Oregon Secretary of State public-records extract, and the optional penalty table comes from Oregon's public Campaign Finance Penalty Notices dataset. Users are responsible for obtaining, validating, and updating their own source data. CFOR is not affiliated with or endorsed by the Oregon Secretary of State.
 
 ## License
 

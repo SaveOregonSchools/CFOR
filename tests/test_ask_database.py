@@ -49,6 +49,71 @@ def test_sql_validator_allows_curated_read_only_query() -> None:
     assert cte_valid is True
 
 
+def test_transaction_scope_relations_and_audit_columns_are_approved() -> None:
+    for relation in (
+        "transactions",
+        "transactions_non_deleted",
+        "transactions_all",
+        "v_transactions_analysis",
+        "v_transactions_active",
+        "v_transactions_current_all",
+    ):
+        valid, message = ask_database._validate_sql(
+            f"SELECT t.tran_id, t.source_process_status, t.is_deleted, "
+            f"t.tran_date_was_corrected, t.tran_date_correction_note, "
+            f"t.source_filename FROM {relation} AS t LIMIT 10"
+        )
+        assert valid is True, message
+
+    for sql in (
+        "SELECT source_filename, sha256 FROM source_file_manifest LIMIT 10",
+        "SELECT tran_id, original_value, effective_iso FROM transaction_date_corrections LIMIT 10",
+        "SELECT tran_id, field_name, issue_type FROM transaction_date_field_issues LIMIT 10",
+        "SELECT tran_rsn, tran_date FROM transactions_raw LIMIT 10",
+    ):
+        valid, message = ask_database._validate_sql(sql)
+        assert valid is True, message
+
+
+def test_generation_and_repair_prompts_pin_selected_transaction_scope(
+    monkeypatch,
+) -> None:
+    prompts = []
+
+    def fake_call(messages, model):
+        prompts.append(messages[0]["content"])
+        return "ok", "SELECT f.filer_id FROM filers AS f LIMIT 1"
+
+    monkeypatch.setattr(ask_database, "_call_messages", fake_call)
+
+    ask_database._generate("Show deleted records", "unused", "all")
+    ask_database._repair(
+        "Show non-complete records",
+        "SELECT 1 LIMIT 1",
+        "test error",
+        "unused",
+        "non_deleted",
+    )
+
+    assert "'transactions_all'" in prompts[0]
+    assert "'transactions_non_deleted'" in prompts[1]
+    assert all("do not substitute another transaction table or view" in p for p in prompts)
+
+
+def test_cache_key_includes_normalized_transaction_scope() -> None:
+    base = {
+        "sql_mode": "generate",
+        "question": "Show transactions",
+        "model": "unused",
+    }
+    assert ask_database._cache_key(base) != ask_database._cache_key(
+        {**base, "record_scope": "all"}
+    )
+    assert ask_database._cache_key(base) == ask_database._cache_key(
+        {**base, "record_scope": "not-approved"}
+    )
+
+
 def test_sql_validator_rejects_and_locally_repairs_aggregate_grouping() -> None:
     sql = (
         "SELECT f.filer_id, f.filer, SUM(t.amount_num) AS total "
@@ -209,7 +274,11 @@ def test_generated_query_uses_local_repair_before_model_retry(
         "GROUP BY f.filer, SUM(t.amount_num) "
         "ORDER BY total_contributions_2025 DESC LIMIT 20"
     )
-    monkeypatch.setattr(ask_database, "_generate", lambda question, model: ("ok", bad_sql))
+    monkeypatch.setattr(
+        ask_database,
+        "_generate",
+        lambda question, model, record_scope="default": ("ok", bad_sql),
+    )
     ask_database._LAST_KEY = None
     ask_database._LAST_HEADERS = None
     ask_database._LAST_ROWS = None

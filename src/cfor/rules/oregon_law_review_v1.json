@@ -130,7 +130,7 @@
       "rule_id": "or_statement_organization_deadline",
       "name": "Statement of organization and amendment deadlines",
       "status": "deferred",
-      "deferred_reason": "Requires complete Statement of Organization histories and dated officer, account, and election-activity changes from the pending ORESTAR records.",
+      "deferred_reason": "The imported Statement of Organization history supplies approved snapshots and effective/expiration timestamps, but not independently dated underlying officer, account, or election-activity changes needed to evaluate the filing deadlines.",
       "citations": [{"source_id": "ors_260", "pinpoint": "ORS 260.035; 260.039; 260.042"}]
     },
     {

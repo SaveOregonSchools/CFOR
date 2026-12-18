@@ -3,7 +3,14 @@
 
 
 from typing import Iterable, List, Tuple, Optional
-from cfor.common import connect_ro, normalize_search_text, normalize_name, parse_id_list, html_escape
+from cfor.common import (
+    connect_ro,
+    html_escape,
+    normalize_name,
+    normalize_search_text,
+    parse_id_list,
+    transaction_source,
+)
 
 US_STATES = ["","AL","AK","AZ","AR","CA","CO","CT","DE","DC","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY"]
 
@@ -126,7 +133,8 @@ TRANSACTION_HEADERS = [
     "contributor_payee","book_type","subtype","amount","aggregate_amount",
     "transaction_direction","contributor_payee_committee_id","emp_name",
     "occupation","city","state","zip5","addr_line1","addr_line2",
-    "purpose_codes","purpose_desc","filed_date_iso","source_line_number"
+    "purpose_codes","purpose_desc","filed_date_iso","source_line_number",
+    "source_process_status","is_deleted","is_complete"
 ]
 
 SQL_TRANSACTION_SELECT = """
@@ -154,8 +162,11 @@ SELECT
     PURPOSE_CODES AS purpose_codes,
     PURP_DESC AS purpose_desc,
     filed_date_iso,
-    source_line_number
-FROM transactions
+    source_line_number,
+    source_process_status,
+    is_deleted,
+    is_complete
+FROM {transaction_source}
 """
 
 def _format_transaction_rows(rows):
@@ -171,6 +182,7 @@ META = {
     "key": "address_search",
     "name": "Address Search",
     "description": "Find transactions using house number, street name/type, city, state, ZIP, or normalized full address text.",
+    "supports_record_scope": True,
 }
 HEADERS = TRANSACTION_HEADERS + ["addr_house_number","addr_predir","addr_street_name","addr_street_type","addr_postdir","addr_unit_type","addr_unit_number","addr_parse_confidence"]
 META["headers"] = HEADERS
@@ -188,9 +200,10 @@ SELECT
     OCCPTN_TXT AS occupation, CITY AS city, STATE AS state, zip5,
     ADDR_LINE1 AS addr_line1, ADDR_LINE2 AS addr_line2, PURPOSE_CODES AS purpose_codes,
     PURP_DESC AS purpose_desc, filed_date_iso, source_line_number,
+    source_process_status, is_deleted, is_complete,
     addr_house_number, addr_predir, addr_street_name, addr_street_type,
     addr_postdir, addr_unit_type, addr_unit_number, addr_parse_confidence
-FROM transactions
+FROM {transaction_source}
 """
 
 def render_fields(form) -> str:
@@ -286,7 +299,12 @@ def _query(form) -> List[Tuple]:
 
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
     max_rows = max(1, min(_to_int(f.get("max_rows"), 5000) or 5000, 1048000))
-    sql = SQL_SELECT + "\n" + where_sql + "\nORDER BY tran_date_iso DESC, amount_num DESC, TRAN_ID DESC\nLIMIT ?"
+    sql = (
+        SQL_SELECT.format(transaction_source=transaction_source(f))
+        + "\n"
+        + where_sql
+        + "\nORDER BY tran_date_iso DESC, amount_num DESC, TRAN_ID DESC\nLIMIT ?"
+    )
     params.append(max_rows)
 
     conn = connect_ro()
