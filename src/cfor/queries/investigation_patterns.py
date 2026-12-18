@@ -11,6 +11,7 @@ from typing import Iterable, List, Sequence, Tuple
 from cfor.common import connect_ro, html_escape, parse_id_list
 from cfor.cash_ledger import prepare_ledger
 from cfor.queries import _pattern_tools as tools
+from cfor.queries import _transfer_context as context
 
 
 META = {
@@ -159,7 +160,10 @@ def render_fields(form) -> str:
       Recurring paths require at least two separate report periods, each with
       ordered dates, at most 30 days between payments, at least 90% similarity
       and no contrary payment purpose. Common amounts are excluded from this screen.
-      A shared name may reflect a filing service. Only names appearing for fewer than
+      Two-step paths get more weight when B reports a receipt before a similar
+      payment within 14 days. Possible refunds or returned checks within 180 days
+      reduce priority. No amounts are subtracted. A shared name may reflect a
+      filing service. Only names appearing for fewer than
       20 committees receive a small weight. Coinciding amounts, dates and names do
       not identify the source of funds. Penalties never increase the score.
       Each path type screens up to 12,000 candidates before scoring and
@@ -396,6 +400,7 @@ def _score(row, shared_person, max_days):
     return max(0, min(100, round(
         base + .2 * row["amount_similarity"] + timing + distinctiveness
         + (3 if shared_person else 0) + row["support_points"] - competition
+        + context.adjustment(row)
     )))
 
 
@@ -405,7 +410,7 @@ def _recurring(rows):
     for row in rows:
         if (row["pattern_type"] == "Two-step path" and row["ordered"]
                 and row["elapsed_days"] <= 30 and row["amount_similarity"] >= 90
-                and not row["other_purposes"] and not _common_amount(row)
+                and not row["other_purposes"] and not row.get("reversal") and not _common_amount(row)
                 and not (row["counts"]["ambiguous"] or row["counts"]["cannot_evaluate"])):
             paths[(row["a_id"], row["b_id"], row["c_id"])].append(row)
     for instances in paths.values():
@@ -430,6 +435,8 @@ def _recurring(rows):
             instances=chosen,
         )
         tools.assess(repeated)
+        verified = sum(r.get("gap", 0) > 0 for r in chosen)
+        repeated["quality"] += f". B reports both steps in order in {verified} of {len(chosen)} periods"
         yield repeated
 
 
@@ -475,6 +482,7 @@ def _ranked_candidates(conn, options, raw_rows):
     if excluded:
         _prior_paths(conn, prepared)
     available = tools.eligible(META["key"], prepared, {}, excluded=excluded)
+    context.annotate(conn, available)
     usage = Counter(edge for r in available for edge in r["flow_ids"])
     if options.get("pattern_type") in {"all", "recurring"}:
         recurring = tools.eligible(META["key"], _recurring(available), {}, excluded=excluded)
@@ -526,6 +534,7 @@ def _explanation(row):
 
 def _format_rows(conn: sqlite3.Connection, raw_rows, options: dict) -> List[Tuple]:
     selected = _ranked_candidates(conn, options, raw_rows)
+    context.add_background(conn, selected)
     edge_ids = [r[k] for r in selected if not r["transaction_ids"]
                 for k in ("edge_1", "edge_2", "edge_3") if r[k] is not None]
     evidence = _evidence_ids(conn, edge_ids) if edge_ids else {}
@@ -554,6 +563,12 @@ def _format_rows(conn: sqlite3.Connection, raw_rows, options: dict) -> List[Tupl
         if row.get("instances"):
             reason += f" {len(row['instances'])} periods have separate reports."
         follow_up = "Compare payment purposes, dates and bank records before linking the funds."
+        if row.get("reversal"):
+            reason += " A possible reversal lowers priority."
+            follow_up = "Verify the original, refund, stop payment or replacement check. No amount has been subtracted."
+        elif not row.get("instances") and context.adjustment(row) > 0:
+            reason += f" B reports a similar payment {row['gap']} days after its receipt."
+            follow_up = "Check B’s other receipts and spending in Rapid Transfer Review. Ask about scheduled gifts or designations."
         formatted.append((
             row["score"], row["pattern_type"], row["first_date"], row["last_date"],
             row["elapsed_days"], _committee_label(row["a_name"], row["a_id"]),

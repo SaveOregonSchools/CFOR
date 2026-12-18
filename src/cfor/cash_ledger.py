@@ -150,7 +150,7 @@ def groups(conn, window=WINDOW, *, start=date.min, end=date.max, committee="", p
         rows = []
         for values in pair:
             code = str(values[-1] or "").strip().casefold()
-            kind = "unknown" if not code else "contribution" if "cash contribution" in code else "other"
+            kind = "unknown" if not code else "contribution" if code == "cash contribution" else "other"
             cents = int((Decimal(str(values[10])) * 100).to_integral_value(rounding=ROUND_HALF_UP))
             rows.append(Report(values[0], values[1], date.fromisoformat(values[4]).toordinal(),
                                cents, values[14] == "source", kind, values[:-1]))

@@ -120,4 +120,4 @@ python scripts/review_leads.py prepare --baseline-module exports/benchmark-1529f
 python scripts/review_leads.py score exports/new-review
 ```
 
-Label only the label column in `blind.csv` using Follow up, Interesting, Explained, False positive, Duplicate or Unreviewed. Leaving it blank counts as unreviewed. Scoring reports useful results per list, duplicate positions, below-cutoff controls and previously useful paths lost. The prepared ten-committee comparison contained 382 distinct review items including controls. It has no human labels yet.
+Label only the label column in `blind.csv` using Follow up, Interesting, Explained, False positive, Duplicate or Unreviewed. Leaving it blank counts as unreviewed. Scoring reports useful results per list, duplicate positions, below-cutoff controls and previously useful paths lost. The original 382-item comparison received a [blinded AI review](investigative-methods.md). The original packet remains available for independent human review.

@@ -11,6 +11,8 @@
 <section class="panel"><h3>Findings</h3>{% for finding in case.findings %}<article><h4>{{ finding.pattern_type }}{% if finding.excluded %} (excluded){% endif %}</h4>
 {% if finding.review_queue %}<p><b>{{ finding.review_queue }}</b> &middot; {{ finding.evidence_quality }}</p>{% endif %}
 <p>{{ finding.explanation }}</p>
+{% if finding.statement_history %}<p><b>Committee role records</b> &middot; {{ finding.statement_history }}</p>
+<p>{{ finding.payment_details }}</p>{% endif %}
 {% if finding.ranking_reason %}<p>{{ finding.ranking_reason }}</p>{% endif %}
 {% if finding.next_check %}<p><b>Next check</b> &middot; {{ finding.next_check }}</p>{% endif %}
 <p class="case-meta">Finding {{ finding.finding_id }}; label {{ finding.review_label }}; dates {{ finding.first_date }} through {{ finding.last_date }}; committees {{ finding.committee_ids }}; transactions {{ finding.transaction_ids or 'none' }}.</p>{% if finding.notes %}<p><b>Investigator notes:</b> {{ finding.notes }}</p>{% endif %}{% if finding.ai_summary %}<div class="ai-brief">{{ finding.ai_summary }}</div>{% endif %}</article>{% else %}<p>No findings.</p>{% endfor %}</section>

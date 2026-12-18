@@ -38,7 +38,9 @@ def test_home_lists_modules_and_data_details(web) -> None:
     assert b"Committee Statement History" in response.data
     assert b'href="/query/committee_statement_history"' in response.data
     assert b'href="/query/committee_reconciliation"' in response.data
-    assert response.data.count(b'class="module-button"') == 20
+    for key in ("contribution_clusters", "spending_review", "rapid_transfers"):
+        assert f'href="/query/{key}"'.encode() in response.data
+    assert response.data.count(b'class="module-button"') == len(web.REGISTRY)
     assert b"Open Investigation Dashboard" in response.data
     assert b'class="home-overview"' in response.data
     assert b'aria-label="Home"' not in response.data

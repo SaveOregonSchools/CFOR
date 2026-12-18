@@ -58,6 +58,10 @@
       <h3>{{ finding.pattern_type }}</h3>
       {% if finding.review_queue %}<p><b>{{ finding.review_queue }}</b> · {{ finding.evidence_quality }}</p>{% endif %}
       <p class="finding-details">{{ finding.explanation }}</p>
+      {% if finding.statement_history %}<details><summary>Committee role and payment records</summary>
+        <p class="finding-details">{{ finding.statement_history }}</p>
+        <p class="finding-details">{{ finding.payment_details }}</p>
+      </details>{% endif %}
       {% if finding.ranking_reason %}<p class="hint">{{ finding.ranking_reason }}</p>{% endif %}
       {% if finding.next_check %}<p><b>Next check</b> · {{ finding.next_check }}</p>{% endif %}
       <p class="case-meta">Dates: {{ finding.first_date }} through {{ finding.last_date }}<br>Committees: {{ finding.committee_ids }}<br>Transactions: {{ finding.transaction_ids or 'None attached' }}</p>

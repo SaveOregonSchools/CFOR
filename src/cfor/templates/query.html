@@ -90,7 +90,7 @@
       <a class="clear" href="#filters">Back to filters</a>
     </div>
     {% if rows %}
-      {% set patterns = qkey in ['committee_activity_patterns', 'coordination_patterns', 'investigation_patterns'] %}
+      {% set patterns = 'review_action' in trusted_html_columns and 'review_queue' in headers and 'other_candidates' in headers and 'review_action' in headers %}
       {% if patterns %}
         <label class="column-toggle"><input id="full-columns" type="checkbox"> Show all result columns</label>
       {% endif %}

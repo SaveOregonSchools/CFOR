@@ -193,6 +193,9 @@ def save_review():
     source_module = (request.form.get("source_module") or "").strip()
     if source_module not in {
         "investigation_patterns",
+        "rapid_transfers",
+        "contribution_clusters",
+        "spending_review",
         "committee_activity_patterns",
         "coordination_patterns",
         "oregon_law_review",

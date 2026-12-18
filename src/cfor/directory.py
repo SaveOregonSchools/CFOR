@@ -20,6 +20,9 @@ SECTIONS = {
     "patterns": ("Investigations", {
         "committee_reconciliation": ("match", "Compare cash reports from each side of a committee transfer."),
         "investigation_patterns": ("network", "Follow return flows, two-step transfers and three-committee cycles."),
+        "rapid_transfers": ("transfer", "Compare quick onward payments with the middle committee’s other cash activity."),
+        "contribution_clusters": ("people", "Find equal gifts from people listing the same employer on the same day."),
+        "spending_review": ("money", "Compare repeat payees with committee roles on the payment dates."),
         "committee_activity_patterns": ("activity", "Spot rapid transfers, repeated amounts and shifts in annual activity."),
         "coordination_patterns": ("timing", "Compare transfer timing, funding bursts and rapid pass-throughs."),
         "saved_findings": ("folder", "Revisit saved leads, review labels, notes and supporting records."),

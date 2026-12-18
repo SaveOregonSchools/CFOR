@@ -18,6 +18,63 @@ def _example(title, settings, look_for):
 
 
 MODULE_HELP = {
+    "rapid_transfers": _entry(
+        "Find A to B to C sequences using B’s own transaction dates. Compare each leg with B’s other activity.",
+        [
+            "Choose up to 366 days statewide or enter one committee ID in any position. All components reported by B must be inside your dates. Counterpart evidence may extend outside them.",
+            "B must record a cash contribution from A and a later cash expenditure coded solely as a contribution to C. The second amount must be 50–100% of the first. Ambiguous pairings and conflicting expense purposes are omitted.",
+            "For each leg, the percentage uses all of B’s positive current cash contributions or cash expenditures, including noncommittee activity. The window includes seven days before and after the sequence.",
+            "Concentrated activity requires at least 20% on each side, both counterpart reports, no split groups and no other amount within 10% on the corresponding side. Check reports first flags overlapping dates, possible reversals or windows extending past the dataset.",
+            "Shares, timing, similarity and reporting support affect priority. Similar amounts elsewhere lower it. The highest ranked path represents overlapping payments unless you show individual candidates.",
+            "Check the evidence for direct A-to-C contributions within 30 days either side of B’s payment and overlapping candidate names on approved statements. These are context only.",
+            "Parallel routes require two or more different middle committees reporting receipts on one date from the same source, each followed by an equal contribution to the same destination. Each route needs all four reports, nonoverlapping dates and no split or reversal flag. Amounts may differ between routes.",
+        ],
+        ["Tracing a source, intermediary or recipient.", "Checking how often comparable amounts occur around each payment."],
+        [
+            _example("Compare concentrated transfers", ["Start date 2024-01-01", "End date 2024-12-31", "Choose Concentrated activity"],
+                     "Inspect both shares and the purpose of the payment. Ask whether an agreement or a regular schedule explains it."),
+            _example("Find competing explanations", ["Enter a committee ID", "Show overlapping candidates individually", "Set maximum days to 14"],
+                     "Look for the same report paired with several others. Avoid adding competing paths together."),
+            _example("Find parallel routes", ["Use All matches", "Check Only parallel routes", "Leave minimum share at zero"],
+                     "Compare fundraising requests, slate mailers and any shared expense agreement. One representative per intermediary is shown for each combination."),
+        ],
+        ["These percentages measure activity, not the committee’s balance. Timing cannot trace specific funds.",
+         "A missing report, corrected date or incomplete period can change the ranking. Check original filings and any relevant refunds."],
+    ),
+    "contribution_clusters": _entry(
+        "Look for individual contributors reporting a common employer, date, amount and recipient.",
+        [
+            "Choose up to 731 days. An employer search narrows the candidates. Names and employers use the imported normalization.",
+            "Each amount must independently reach the minimum number of distinct names. Multiple qualifying amounts for the same employer, recipient and date appear together.",
+            "The wider comparison includes individual cash gifts from other employers and below your threshold. High-volume days, repeated names and routine schedules lower priority.",
+        ],
+        ["Finding groups worth comparing with a public fundraiser.", "Distinguishing a common price point from an isolated group."],
+        [
+            _example("Search across recipients", ["Set a calendar year", "Minimum names per amount 3", "Choose Focused matches"],
+                     "Compare the group with the other individual cash contributions on that day."),
+            _example("Check recurrence", ["Enter the employer and recipient", "Select All clusters", "Expand to two years"],
+                     "Check for recurring payroll contributions, common events or matching suggested amounts."),
+        ],
+        ["Similar names can refer to different people. Missing or inconsistent employer information can split groups.",
+         "Common timing does not establish reimbursement. Seek independent records and corroboration before making any claim."],
+    ),
+    "spending_review": _entry(
+        "Compare individual payee names with the same committee’s reported roles on payment dates.",
+        [
+            "Select up to 366 days statewide or 1,830 days for a single committee. Matching uses the full name after case and spacing adjustments.",
+            "The approved statement must cover the payment day. Inspect the role and statement identifiers, payment purposes and distinct dates.",
+            "The spending share compares the group with that committee’s positive cash expenditures for the period. Reports with reimbursement wording stay separate.",
+        ],
+        ["Checking recurring payments to a name also listed on a statement.", "Prioritizing payments that account for a large share of spending."],
+        [
+            _example("Check recurring payments", ["Choose a year", "Minimum payment days 2", "Exclude reimbursement wording"],
+                     "Compare the contract, role dates and work performed. Bookkeeping and compliance work can be routine."),
+            _example("Review expenses", ["Enter a committee ID", "Include only reimbursement wording"],
+                     "Compare receipts and underlying vendors. Avoid counting both an expense and its repayment."),
+        ],
+        ["A name match alone cannot verify identity. Check statement history, contracts, receipts and approvals.",
+         "Gaps and changes in statement coverage can hide relevant payments. Payments for legitimate services can be substantial."],
+    ),
     "committee_reconciliation": _entry(
         "Compare both sides of committee cash transfers within a selected date range.",
         [
@@ -589,6 +646,9 @@ MODULE_HELP = {
             "Review queues distinguish money-flow leads, possible reporting explanations and insufficient information. Check the ranking reason and next check separately from evidence quality.",
             "Recurring paths require separate periods with similar, distinctive amounts. Payments on the same day have unknown order. Expand overlapping candidates or show them individually for separate review and export.",
             "Elapsed-day and amount-similarity settings control how closely path segments must align.",
+            "B’s own reported dates carry extra weight for closely matching two-step amounts within 14 days. Rapid Transfer Review shows the surrounding receipts and expenses.",
+            "A possible refund or lost or returned check within 180 days lowers priority. Matching uses the same filer, counterparty and cents. Verify the listed references separately. No amounts are subtracted.",
+            "For a two-step path, look for direct A-to-C contributions within 30 days either side of B’s payment or the second group date if missing. Matching candidate or controlling candidate names on the payment day can indicate an affiliation. Verify identity.",
             "Findings preserve the committee and transaction IDs for source-record review and case saving.",
         ],
         [

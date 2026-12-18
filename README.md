@@ -239,9 +239,19 @@ not found is a data/search observation, not a conclusion about filing compliance
 
 The Investigation Patterns module detects return flows, two-step committee
 paths, recurring paths on independent dates, and three-committee cycles.
-The three pattern modules use grouped cash reports. Each result shows its
+The cash pattern modules use grouped reports. Each result shows its
 review queue, ranking reasons, evidence quality and next check. Expand a lead
 to inspect source records and save it, or choose **Show all result columns**.
+
+**Rapid Transfer Review** compares the middle committee’s own reported dates
+and local spending shares. Choose **Only parallel routes** to look for the
+same source and destination through different committees. **Employer
+Contribution Clusters** compares same-day gifts with wider giving activity.
+**Payee and Committee Role Matches** checks reported names against dated
+statements and distinguishes reimbursements. See the [investigative methods
+and blinded review](docs/investigative-methods.md) for sources, examples,
+testing and interpretation limits.
+
 The Committee Activity Patterns module adds
 rapid outbound hub/spoke dispersal, repeated-amount bursts to multiple
 committees, and year-over-year transfer activity shifts. Cross-Committee
