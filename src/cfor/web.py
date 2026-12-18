@@ -14,15 +14,17 @@ from threading import Lock
 from time import perf_counter
 from urllib.parse import urlencode
 
-from flask import Flask, Response, redirect, render_template, request, url_for
+from flask import (
+    Flask, Response, abort, current_app, redirect, render_template, request,
+    session, stream_with_context, url_for,
+)
+
+from cfor.access import configured_store, web as access
 
 from cfor.db_statistics import statistics
 from cfor.directory import FILTERS, ICONS, directory
 from cfor.module_help import get_module_help
 
-
-app = Flask(__name__)
-app.secret_key = os.environ.get("CFOR_SECRET_KEY") or secrets.token_hex(32)
 
 PLUGIN_PACKAGE = "cfor.queries"
 PLUGIN_DIR = Path(__file__).parent / "queries"
@@ -75,24 +77,35 @@ def load_plugins(*, reload=False):
 def ensure_registry(*, refresh=False):
     """Discover plugins once per worker. Check for edits in debug mode."""
     global PLUGIN_FINGERPRINT, REGISTRY
-    if REGISTRY and not (app.debug or refresh):
+    debug = current_app.debug if current_app else app.debug
+    if REGISTRY and not (debug or refresh):
         return
     with _registry_lock:
-        fingerprint = plugin_fingerprint() if app.debug else None
+        fingerprint = plugin_fingerprint() if debug else None
         if refresh or not REGISTRY or fingerprint != PLUGIN_FINGERPRINT:
             REGISTRY = load_plugins(reload=bool(REGISTRY))
             PLUGIN_FINGERPRINT = fingerprint
 
 
-@app.context_processor
 def _template_context():
     return {
         "year": datetime.now().year,
+        "personal_reviews": access.personal_reviews(),
         "organization_url": ORGANIZATION_URL,
         "source_url": SOURCE_URL,
         "license_url": LICENSE_URL,
         "trademarks_url": TRADEMARKS_URL,
     }
+
+
+def _visible_registry():
+    if access.is_admin():
+        return REGISTRY
+    return {key: mod for key, mod in REGISTRY.items() if key in USER_QUERIES}
+
+
+def _query_form():
+    return {key: value for key, value in request.form.items() if key != "csrf_token"}
 
 
 def _render_query(qkey, form, **results):
@@ -103,7 +116,7 @@ def _render_query(qkey, form, **results):
         module=module,
         glyph=ICONS.get(qkey, "module"),
         query_options=sorted(
-            REGISTRY.items(), key=lambda item: item[1].META["name"].casefold()
+            _visible_registry().items(), key=lambda item: item[1].META["name"].casefold()
         ),
         qkey=qkey,
         form=form,
@@ -134,7 +147,7 @@ def _execute_query(qkey, form):
     except (ValueError, RuntimeError) as exc:
         return _render_query(qkey, form, error=str(exc))
     except Exception:
-        app.logger.exception("Query failed for %s", qkey)
+        current_app.logger.error("Query failed for %s", qkey)
         return _render_query(
             qkey, form, error="Could not run the query. Check the database and application log."
         )
@@ -150,43 +163,38 @@ def _execute_query(qkey, form):
     )
 
 
-@app.get("/")
 def home():
     ensure_registry()
-    groups, counts = directory(REGISTRY)
+    groups, counts = directory(_visible_registry())
     return render_template(
         "home.html", title="Research Console - CFOR", groups=groups, counts=counts,
         filters=FILTERS, data=statistics(),
     )
 
 
-@app.get("/statistics")
 def stats_page():
     return render_template(
         "statistics.html", title="Database Statistics - CFOR", data=statistics(detailed=True)
     )
 
 
-@app.route("/query/<qkey>", methods=["GET", "POST"])
 def query_page(qkey):
     ensure_registry()
     if qkey not in REGISTRY:
         return redirect(url_for("home"))
     if request.method == "POST":
-        return _execute_query(qkey, request.form.to_dict(flat=True))
+        return _execute_query(qkey, _query_form())
     if REGISTRY[qkey].META.get("run_on_get"):
         return _execute_query(qkey, request.args.to_dict(flat=True))
     return _render_query(qkey, form={})
 
 
-@app.post("/ask/cancel")
 def ask_cancel():
     from cfor.queries.ask_database import cancel
 
     return {"cancelled": cancel(request.form.get("job", ""))}
 
 
-@app.route("/reviews/save", methods=["POST"])
 def save_review():
     from cfor.review_store import investigation_key, save_finding_review
 
@@ -217,7 +225,6 @@ def save_review():
     return redirect(url_for("investigation_case", key=key, saved="1"))
 
 
-@app.route("/investigations", methods=["GET"])
 def investigations():
     from cfor.review_store import feedback_summary, list_investigations
 
@@ -229,7 +236,6 @@ def investigations():
     )
 
 
-@app.route("/investigations/create", methods=["POST"])
 def create_investigation_route():
     from cfor.review_store import create_investigation
 
@@ -240,7 +246,6 @@ def create_investigation_route():
     return redirect(url_for("investigation_case", key=key, created="1"))
 
 
-@app.route("/investigations/<key>", methods=["GET"])
 def investigation_case(key):
     from cfor.investigation_dashboard import build_case_data
     from cfor.review_store import REVIEW_LABELS
@@ -256,7 +261,6 @@ def investigation_case(key):
     )
 
 
-@app.route("/investigations/<key>/update", methods=["POST"])
 def update_investigation_route(key):
     from cfor.review_store import update_investigation
 
@@ -272,7 +276,6 @@ def update_investigation_route(key):
     return redirect(url_for("investigation_case", key=new_key, saved="1"))
 
 
-@app.route("/reviews/<finding_id>/update", methods=["POST"])
 def update_review_route(finding_id):
     from cfor.review_store import update_finding_review
 
@@ -290,7 +293,6 @@ def update_review_route(finding_id):
     return redirect(url_for("investigation_case", key=key, saved="1"))
 
 
-@app.route("/reviews/<finding_id>/ai-brief", methods=["POST"])
 def ai_brief_route(finding_id):
     from cfor.investigation_dashboard import generate_ai_brief
     from cfor.review_store import get_finding, investigation_key
@@ -307,7 +309,6 @@ def ai_brief_route(finding_id):
     return redirect(url_for("investigation_case", key=key, saved="1"))
 
 
-@app.route("/investigations/<key>/evidence.csv", methods=["GET"])
 def investigation_evidence(key):
     from cfor.investigation_dashboard import build_case_data, evidence_csv
 
@@ -324,7 +325,6 @@ def investigation_evidence(key):
     )
 
 
-@app.route("/investigations/<key>/report", methods=["GET"])
 def investigation_report(key):
     from cfor.investigation_dashboard import build_case_data
 
@@ -340,7 +340,6 @@ def investigation_report(key):
     )
 
 
-@app.route("/refresh", methods=["POST"])
 def refresh():
     qkey = request.form.get("qkey")
     ensure_registry(refresh=True)
@@ -349,7 +348,6 @@ def refresh():
     return redirect(url_for("home"))
 
 
-@app.route("/select", methods=["POST"])
 def select():
     ensure_registry()
     qkey = request.form.get("qkey")
@@ -358,7 +356,6 @@ def select():
     return redirect(url_for("query_page", qkey=qkey))
 
 
-@app.route("/run", methods=["GET", "POST"])
 def run():
     """Compatibility route for bookmarks or forms from the original app."""
     if request.method == "GET":
@@ -370,13 +367,12 @@ def run():
     return redirect(url_for("query_page", qkey=qkey), code=307)
 
 
-@app.route("/export", methods=["GET", "POST"])
 def export():
     if request.method == "GET":
         return redirect(url_for("home"))
     ensure_registry()
     qkey = request.form.get("qkey")
-    form = request.form.to_dict(flat=True)
+    form = _query_form()
 
     if qkey not in REGISTRY:
         return "Unknown query key.", 400
@@ -393,7 +389,7 @@ def export():
     except (ValueError, RuntimeError) as exc:
         return _render_query(qkey, form, error=str(exc)), 400
     except Exception:
-        app.logger.exception("Export failed for %s", qkey)
+        current_app.logger.error("Export failed for %s", qkey)
         return _render_query(
             qkey, form, error="Could not export. Check the database and application log."
         ), 500
@@ -416,7 +412,7 @@ def export():
     filename = f"{base}_{timestamp}.csv"
 
     response = Response(
-        generate(),
+        stream_with_context(generate()),
         mimetype="text/csv",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
@@ -425,12 +421,84 @@ def export():
     return response
 
 
+def switch_workspace():
+    choice = request.form.get("workspace")
+    if choice not in ("personal", "shared"):
+        abort(400)
+    session["personal_reviews"] = choice == "personal"
+    # Reject forms still open in tabs from the previous workspace.
+    session["csrf"] = secrets.token_urlsafe(32)
+    session.pop("ask_owner", None)
+    return redirect(url_for("investigations"), 303)
+
+
+# New plugins require an explicit decision before regular users can run them.
+USER_QUERIES = frozenset("""
+    transactions_search filer_lookup contributor_payee_search address_search
+    amended_transaction_chains ask_database filer_summary filer_year_summary
+    filer_money_flow_summary entity_summary committee_transfers committee_statement_history
+    committee_reconciliation investigation_patterns rapid_transfers contribution_clusters
+    spending_review committee_activity_patterns coordination_patterns saved_findings
+    penalty_notices reporting_review oregon_law_review
+""".split())
+ASK_FIELDS = {
+    "question", "context", "continue", "job", "run_id", "sql_mode", "manual_sql",
+    "generate_only", "example", "record_scope", "_limit", "qkey", "csrf_token",
+}
+
+
+def _validate_request():
+    if request.endpoint == "ask_cancel" and set(request.form) - {"job", "csrf_token"}:
+        abort(400)
+    if request.endpoint not in {"select", "run", "query_page", "export"}:
+        return
+    qkey = request.form.get("qkey")
+    if request.endpoint == "query_page":
+        path_key = request.view_args["qkey"]
+        if qkey is not None and qkey != path_key:
+            abort(400)
+        qkey = path_key
+    if not access.is_admin():
+        if qkey and qkey not in USER_QUERIES:
+            abort(403)
+        if qkey == "ask_database" and set(request.form) - ASK_FIELDS:
+            abort(403)
+
+
+def create_app(accounts=None):
+    instance = Flask(__name__)
+    instance.context_processor(_template_context)
+    access.install(instance, accounts or configured_store(), [
+        ("/", "GET", home, "User"),
+        ("/statistics", "GET", stats_page, "User"),
+        ("/query/<qkey>", "GET POST", query_page, "User"),
+        ("/ask/cancel", "POST", ask_cancel, "User"),
+        ("/reviews/save", "POST", save_review, "User"),
+        ("/investigations", "GET", investigations, "User"),
+        ("/investigations/create", "POST", create_investigation_route, "User"),
+        ("/investigations/<key>", "GET", investigation_case, "User"),
+        ("/investigations/<key>/update", "POST", update_investigation_route, "User"),
+        ("/reviews/<finding_id>/update", "POST", update_review_route, "User"),
+        ("/reviews/<finding_id>/ai-brief", "POST", ai_brief_route, "User"),
+        ("/investigations/<key>/evidence.csv", "GET", investigation_evidence, "User"),
+        ("/investigations/<key>/report", "GET", investigation_report, "User"),
+        ("/refresh", "POST", refresh, "Admin"),
+        ("/select", "POST", select, "User"),
+        ("/run", "GET POST", run, "User"),
+        ("/export", "GET POST", export, "User"),
+        ("/investigations/workspace", "POST", switch_workspace, "Admin"),
+    ], _validate_request)
+    return instance
+
+
+app = create_app()
+
+
 def main() -> None:
     """Run CFOR's local development server."""
     host = os.getenv("CFOR_HOST", "127.0.0.1")
     port = int(os.getenv("CFOR_PORT", str(DEFAULT_PORT)))
-    debug = os.getenv("CFOR_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
-    app.run(host=host, port=port, debug=debug, use_reloader=False)
+    app.run(host=host, port=port, debug=False, use_reloader=False)
 
 
 if __name__ == "__main__":

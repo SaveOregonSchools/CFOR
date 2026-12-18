@@ -8,16 +8,15 @@ from contextlib import closing
 
 import pytest
 
-from cfor import common, review_store, web
+from cfor import common, review_store
 from cfor.directory import ICONS
 from cfor.queries import ask_database
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, web):
     path = tmp_path / "campaign.db"
     monkeypatch.setattr(common, "DB_PATH", path)
-    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "reviews.db"))
     with closing(sqlite3.connect(path)) as conn:
         conn.executescript("""
             CREATE TABLE transactions_all(tran_date_iso TEXT, visible INTEGER);
@@ -66,7 +65,7 @@ def test_coverage_and_scopes_are_cached_until_database_changes(client, monkeypat
     assert statistics.statistics(detailed=True)["counts"]["transactions"] == 4
 
 
-def test_directory_is_usable_without_data_and_scans_plugins_once(client, monkeypatch, tmp_path):
+def test_directory_is_usable_without_data_and_scans_plugins_once(client, monkeypatch, tmp_path, web):
     monkeypatch.setattr(common, "DB_PATH", tmp_path / "missing.db")
     monkeypatch.setattr(web.app, "debug", False)
     monkeypatch.setattr(web, "plugin_fingerprint", lambda: pytest.fail("Unexpected scan"))
@@ -79,7 +78,7 @@ def test_directory_is_usable_without_data_and_scans_plugins_once(client, monkeyp
     assert not common.DB_PATH.exists()
 
 
-def test_preview_limit_is_independent_from_export_and_no_global_row_cache(client):
+def test_preview_limit_is_independent_from_export_and_no_global_row_cache(client, web):
     form = {"qkey": "filer_lookup", "filer_name": "school", "max_rows": "2", "_limit": "1"}
     page = client.post("/query/filer_lookup", data=form)
     assert b"School A" in page.data and b"School B" not in page.data
@@ -93,7 +92,7 @@ def test_preview_limit_is_independent_from_export_and_no_global_row_cache(client
         assert f'name="_limit" value="{limit}"'.encode() in page.data
 
 
-def test_csv_closes_early_disconnect_and_preserves_quoted_fields(client, monkeypatch):
+def test_csv_closes_early_disconnect_and_preserves_quoted_fields(client, monkeypatch, web):
     module = web.REGISTRY["filer_lookup"]
     closed = []
     def export_rows(form):
@@ -147,14 +146,15 @@ def test_ask_export_uses_displayed_sql_and_validation_with_no_second_generation(
 
 def test_prefix_applies_to_assets_forms_and_investigation_links(client):
     prefix = {"SCRIPT_NAME": "/cfor"}
-    page = client.get("/query/transactions_search", environ_overrides=prefix)
+    with client:
+        page = client.get("/query/transactions_search", environ_overrides=prefix)
+        payload = {"pattern_type": "Test", "committee_ids": "1"}
+        finding_id, markup = review_store.review_action_html("investigation_patterns", payload)
+        assert 'action="/cfor/reviews/save"' in markup
+        assert 'name="csrf_token"' in markup
     for path in ("static/icons.svg", "static/console.css", "static/query.js",
                  "query/transactions_search", "export", "investigations", "statistics"):
         assert f'"/cfor/{path}'.encode() in page.data
-    payload = {"pattern_type": "Test", "committee_ids": "1"}
-    with web.app.test_request_context("/", environ_overrides=prefix):
-        finding_id, markup = review_store.review_action_html("investigation_patterns", payload)
-        assert 'action="/cfor/reviews/save"' in markup
     saved = client.post("/reviews/save", environ_overrides=prefix, data={
         "finding_id": finding_id, "source_module": "investigation_patterns",
         "finding_json": json.dumps(payload), "investigation_name": "Study <A>",

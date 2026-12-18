@@ -7,6 +7,7 @@
   {{ heading(glyph, module.META.name) }}
   <div class="toolbar">
     <form method="post" action="{{ url_for('select') }}" class="switch-query">
+      {{ csrf_field() }}
       <label for="qkey">Switch module</label>
       <select name="qkey" id="qkey">
         {% for key, mod in query_options %}
@@ -21,8 +22,12 @@
   </div>
 </div>
 <p class="query-intro">{{ module.META.description }}</p>
+{% if qkey == 'saved_findings' or 'review_action' in trusted_html_columns %}
+<p class="note">Investigation workspace · <a href="{{ url_for('investigations') }}">{{ 'My personal cases' if personal_reviews else 'Shared admin cases' }}</a></p>
+{% endif %}
 {% include "_help.html" %}
 <form method="post" action="{{ url_for('query_page', qkey=qkey) }}" id="filters" class="surface query-form" data-module="{{ qkey }}">
+  {{ csrf_field() }}
   <input type="hidden" name="qkey" value="{{ qkey }}">
   <div class="fields">
     {{ module.render_fields(form) | safe }}
@@ -65,6 +70,7 @@
       <div class="toolbar sql-heading research-answer">
         <div><h2>Research scope</h2><p>{{ form.get('_ask_summary') }}</p></div>
         <form method="post" action="{{ url_for('export') }}">
+          {{ csrf_field() }}
           <input type="hidden" name="qkey" value="ask_database">
           <input type="hidden" name="run_id" value="{{ form._ask_run }}">
           <button type="submit" class="secondary">{{ icon('download') }}Export this answer as CSV</button>
@@ -75,6 +81,7 @@
       <div class="toolbar sql-heading">
         <h2>Generated SQL</h2><span class="status-pill">{{ sql.status | replace('_', ' ') | title }}</span>
         <form method="post" action="{{ url_for('export') }}">
+          {{ csrf_field() }}
           <input type="hidden" name="qkey" value="{{ qkey }}">
           <input type="hidden" name="sql_mode" value="manual">
           <input type="hidden" name="manual_sql" value="{{ sql.text }}">

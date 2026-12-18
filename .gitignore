@@ -19,6 +19,7 @@ dist/
 *.db
 *.db-shm
 *.db-wal
+accounts.sqlite3*
 /data/*
 !/data/README.md
 /imports/

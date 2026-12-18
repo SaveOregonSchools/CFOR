@@ -1,27 +1,32 @@
-import importlib
 import html
+import re
 import sqlite3
 
 import pytest
 
+from cfor import common
 from cfor.review_store import review_action_html
 
 
-@pytest.fixture()
-def web(monkeypatch, tmp_path):
+def _check_post_forms(client, response):
+    """A signed-in test client supplies tokens, so also check the rendered forms."""
+    with client.session_transaction() as session:
+        field = f'name="csrf_token" value="{session["csrf"]}"'
+    forms = re.findall(r'<form\b[^>]*method="post"[^>]*>(.*?)</form>',
+                       response.get_data(as_text=True), re.DOTALL)
+    assert forms
+    for form in forms:
+        assert form.count('name="csrf_token"') == 1 and field in form
+
+
+@pytest.fixture(autouse=True)
+def campaign_db(monkeypatch, tmp_path):
     db_path = tmp_path / "oregon_cf.db"
     with sqlite3.connect(db_path) as conn:
         conn.execute("CREATE TABLE transactions (tran_date_iso TEXT)")
         conn.execute("INSERT INTO transactions VALUES ('2026-01-28')")
 
-    monkeypatch.setenv("OR_CF_DB_PATH", str(db_path))
-    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "reviews.db"))
-
-    import cfor.common
-    import cfor.web
-
-    importlib.reload(cfor.common)
-    return importlib.reload(cfor.web)
+    monkeypatch.setattr(common, "DB_PATH", db_path)
 
 
 def test_home_lists_modules_and_data_details(web) -> None:
@@ -100,6 +105,7 @@ def test_every_query_module_has_complete_tailored_help(web) -> None:
     for key, module in web.REGISTRY.items():
         response = client.get(f"/query/{key}")
         assert response.status_code == 200
+        _check_post_forms(client, response)
         assert b'id="module-help-button"' in response.data
         assert b'id="module-help-dialog"' in response.data
         assert response.data.count(b'class="help-example"') >= 2
@@ -130,7 +136,8 @@ def test_query_runs_on_its_own_url(web) -> None:
 
 
 def test_ask_database_displays_sql_above_a_data_only_table(web) -> None:
-    response = web.app.test_client().post(
+    client = web.app.test_client()
+    response = client.post(
         "/query/ask_database",
         data={
             "qkey": "ask_database",
@@ -145,6 +152,7 @@ def test_ask_database_displays_sql_above_a_data_only_table(web) -> None:
 
     assert response.status_code == 200
     assert b"Generated SQL" in response.data
+    _check_post_forms(client, response)
     assert b'class="sql-box"' in response.data
     assert b"Validated" in response.data
     assert b"<th>transaction_date</th>" in response.data
@@ -189,7 +197,8 @@ def test_review_route_saves_finding_and_redirects_to_case(web) -> None:
     finding_id, _ = review_action_html("investigation_patterns", payload)
     import json
 
-    response = web.app.test_client().post(
+    client = web.app.test_client()
+    response = client.post(
         "/reviews/save",
         data={
             "finding_id": finding_id,
@@ -203,6 +212,7 @@ def test_review_route_saves_finding_and_redirects_to_case(web) -> None:
     )
     assert response.status_code == 200
     assert response.request.path.startswith("/investigations/")
+    _check_post_forms(client, response)
     assert b"Investigation Dashboard" in response.data
     assert b"Example review" in response.data
     assert b"follow_up" in response.data
@@ -212,6 +222,7 @@ def test_case_dashboard_create_update_and_export(web) -> None:
     client = web.app.test_client()
     dashboard = client.get("/investigations")
     assert dashboard.status_code == 200
+    _check_post_forms(client, dashboard)
     assert b"Detector feedback" in dashboard.data
 
     created = client.post(

@@ -176,11 +176,9 @@ def _save_case_finding(ids, name="Case A"):
     return fid
 
 
-def test_reconciled_case_and_ai_keep_history_and_separate_side_totals(tmp_path, monkeypatch):
+def test_reconciled_case_and_ai_keep_history_and_separate_side_totals(tmp_path, monkeypatch, web):
     from cfor.queries import ask_database
-    from cfor.web import app
 
-    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "reviews.db"))
     path = tmp_path / "cash.db"
     monkeypatch.setattr(cfor.common, "DB_PATH", path)
     with sqlite3.connect(path) as conn:
@@ -227,7 +225,7 @@ def test_reconciled_case_and_ai_keep_history_and_separate_side_totals(tmp_path, 
     assert all(None not in row and None not in row.values() for row in records)
     group = next(row for row in records if row["record_type"] == "cash_group")
     assert group["transaction_ids"] == "101,102,103" and group["amount"] == "2000.0"
-    with app.test_client() as client:
+    with web.app.test_client() as client:
         for suffix in ("", "/report"):
             response = client.get(f"/investigations/{key}{suffix}")
             assert response.status_code == 200

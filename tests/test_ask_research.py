@@ -12,7 +12,6 @@ from unittest.mock import Mock, patch
 import pytest
 
 import cfor.common
-from cfor import web
 from cfor.queries import _ask_runs as runs, ask_database as ask
 from cfor.queries._ask_plan import EXAMPLES
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
@@ -86,7 +85,7 @@ def test_live_model_regressions(question, sql):
         ask._check_generated(question, sql)
 
 
-def test_research_browser_csv_and_context_isolation(db, monkeypatch):
+def test_research_browser_csv_and_context_isolation(db, monkeypatch, web):
     web.ensure_registry()
     client = web.app.test_client()
     other = web.app.test_client()
@@ -119,16 +118,18 @@ def test_research_browser_csv_and_context_isolation(db, monkeypatch):
     assert client.post("/export", data=export).status_code == 400
 
 
-def test_followup_keeps_period_and_changes_filter_without_reordering_pair(db):
-    with web.app.test_request_context("/"):
+def test_followup_keeps_period_and_changes_filter_without_reordering_pair(db, web):
+    with web.app.test_client() as client:
+        assert client.get("/query/ask_database").status_code == 200
         form = {"question": "How much did PAC 2 receive from PAC 1 in 2025?"}
         ask.run(form)
         _, rows = ask.run({"context": form["_ask_run"], "continue": "1", "question": "What about 2025?"})
         assert rows[0][0:3] == ("2", "Beta", 2000.0)
 
 
-def test_answer_expires_after_database_update(db):
-    with web.app.test_request_context("/"):
+def test_answer_expires_after_database_update(db, web):
+    with web.app.test_client() as client:
+        assert client.get("/query/ask_database").status_code == 200
         form = {"question": "Contribution totals in 2025"}
         ask.run(form)
         with db.open("ab") as output:
@@ -256,12 +257,11 @@ def test_shared_deadline_result_size_and_duplicate_filer_guard(db, monkeypatch):
         ask.run({"question": "Totals for filer 1"})
 
 
-def test_cancel_interrupts_model_wait_and_checks_owner(db, monkeypatch):
+def test_cancel_interrupts_model_wait_and_checks_owner(db, monkeypatch, web):
     entered, finish = threading.Event(), threading.Event()
     client = web.app.test_client()
-    client.get("/query/ask_database")
-    with client.session_transaction() as data:
-        sid = data["ask_owner"]
+    other = web.app.test_client()
+    assert client.get("/query/ask_database").status_code == 200
 
     def stall(*args, **kwargs):
         entered.set()
@@ -274,21 +274,20 @@ def test_cancel_interrupts_model_wait_and_checks_owner(db, monkeypatch):
     result = []
 
     def submit():
-        with web.app.test_request_context("/"):
-            from flask import session
-            session["ask_owner"] = sid
-            with pytest.raises(ValueError, match="cancelled"):
-                ask.run({"job": "abc", "question": "Show funds for filer 1"})
-            result.append("cancelled")
+        result.append(client.post("/query/ask_database", data={
+            "job": "abc", "question": "Show funds for filer 1",
+        }))
 
     worker = threading.Thread(target=submit)
     worker.start()
     try:
         assert entered.wait(2)
-        assert not web.app.test_client().post("/ask/cancel", data={"job": "abc"}).json["cancelled"]
+        assert not other.post("/ask/cancel", data={"job": "abc"}).json["cancelled"]
         assert client.post("/ask/cancel", data={"job": "abc"}).json["cancelled"]
         worker.join(2)
-        assert result == ["cancelled"]
+        response, = result
+        assert response.status_code == 200
+        assert b"Search cancelled. No answer was saved." in response.data
     finally:
         finish.set()
         worker.join(2)

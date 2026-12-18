@@ -16,7 +16,7 @@
     try {
       const response = await fetch(cancel.dataset.url, {
         method: 'POST',
-        body: new URLSearchParams({job: form.elements.job.value})
+        body: new URLSearchParams({job: form.elements.job.value, csrf_token: form.elements.csrf_token.value})
       });
       if (!response.ok || !(await response.json()).cancelled) throw new Error();
     } catch {

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="surface auth-card sign-in" aria-labelledby="auth-title">
+  {% if account_configured %}
+  <h1 id="auth-title">Sign in</h1>
+  <p class="note">Use your account for Oregon Campaign Finance.</p>
+  {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="{{ url_for('login') }}" class="auth-form">
+    {{ csrf_field() }}
+    <label>Login name
+      <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false"
+             value="{{ request.form.get('username', '')[:80] }}" required maxlength="80" autofocus>
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="current-password" required maxlength="256">
+    </label>
+    <button type="submit">Sign in {{ icon('arrow') }}</button>
+  </form>
+  <p class="hint">For access or a password reset, contact your administrator.</p>
+  {% else %}
+  <h1 id="auth-title">Set up access</h1>
+  <p>CFOR needs its first administrator. If you run this installation, open a private terminal in the CFOR environment and choose one option.</p>
+  {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+  <h2>Create a CFOR account</h2>
+  <p class="note">CFOR keeps accounts in its own local directory by default.</p>
+  <code>python -m cfor.access init YOUR_LOGIN</code>
+  <h2>Use an existing account</h2>
+  <p class="note">Set CFOR_AUTH_DIR to the shared account directory for both the app and terminal. Restart CFOR and use a login with a permanent password.</p>
+  <code>python -m cfor.access grant YOUR_LOGIN Admin</code>
+  <p class="hint">Replace YOUR_LOGIN with your login name. Enter passwords only when prompted. Reload this page after setup.</p>
+  {% endif %}
+</section>
+{% endblock %}

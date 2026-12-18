@@ -78,8 +78,7 @@ def render_fields(form) -> str:
       </label>
     </div>
     <p class="hint">
-      Review labels are investigator judgments, not legal findings. The sidecar
-      review database is local at data/cfor_reviews.db unless CFOR_REVIEWS_DB_PATH is set.
+      Review labels reflect investigator judgments. Only findings from your current investigation workspace appear here.
     </p>
     """
 

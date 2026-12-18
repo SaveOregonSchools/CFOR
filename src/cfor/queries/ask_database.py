@@ -17,31 +17,17 @@ from typing import Iterable, List, Tuple
 
 from flask import g, has_request_context
 
+from cfor.access.web import is_admin
 from cfor.queries import _ask_runs as runs
 from cfor.queries._ask_plan import EXAMPLES, TOPICS, PROMPT
 from cfor.queries._ask_research import research
 from cfor.common import (
-    PROJECT_ROOT,
     connect_ro,
     html_escape,
     transaction_record_scope,
     transaction_source,
 )
 
-
-def _load_local_env() -> None:
-    path = PROJECT_ROOT / ".env"
-    if not path.is_file():
-        return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip())
-
-
-_load_local_env()
 
 META = {
     "key": "ask_database",
@@ -124,7 +110,7 @@ TRANSACTION_COLUMNS = {
 APPROVED_COLUMNS = {
     **{relation: TRANSACTION_COLUMNS for relation in TRANSACTION_RELATIONS},
     "source_file_manifest": {
-        "source_file_order", "source_filename", "source_path", "source_format",
+        "source_file_order", "source_filename", "source_format",
         "source_encoding", "delimiter", "quotechar", "source_bytes", "sha256",
         "header_count", "header_matches_expected", "data_rows_read", "valid_rows",
         "rejected_rows",
@@ -237,6 +223,12 @@ def render_fields(form) -> str:
     runs.owner()
     mode = f.get("sql_mode", "research")
     model = (f.get("model") or OLLAMA_MODEL).strip()
+    model_field = ""
+    if not has_request_context() or is_admin():
+        model_field = f"""
+        <div class="row generate-fields model-options">
+          <label>Ollama model<br><input name="model" value="{html_escape(model)}" style="width:220px;"></label>
+        </div>"""
     generate_only = f.get("generate_only") in {True, "true", "on", "1"}
     question = f.get("question", "")
     token = f.get("_ask_run") or (f.get("context") if f.get("continue") else None)
@@ -284,9 +276,7 @@ def render_fields(form) -> str:
       <label for="manual_sql">Existing SQLite SELECT/WITH query</label><br>
       <textarea id="manual_sql" name="manual_sql" rows="6" maxlength="32000" placeholder="End with LIMIT 500 or fewer.">{html_escape(f.get('manual_sql', ''))}</textarea>
     </div>
-    <div class="row generate-fields model-options">
-      <label>Ollama model<br><input name="model" value="{html_escape(model)}" style="width:220px;"></label>
-    </div>
+    {model_field}
     <div class="advanced-fields">
       <label><input type="checkbox" name="generate_only" {'checked' if generate_only else ''}> Validate SQL without running it</label>
       <p class="hint generate-fields">Ollama receives the question, schema and record scope. One repair may include SQL and error details.
@@ -847,7 +837,10 @@ def _call_messages(messages: list[dict], model: str, *, topics=()) -> Tuple[str,
         if content:
             return "ok", content if topics or narrative else _clean_sql(content)
         errors.append(f"{endpoint}: {reason}")
-    return "error", "Could not get a usable response from Ollama.\n" + "\n".join(errors)
+    message = "Could not get a usable response from Ollama."
+    if not has_request_context() or is_admin():
+        message += "\n" + "\n".join(errors)
+    return "error", message
 
 
 def _infer_topic(question, model):

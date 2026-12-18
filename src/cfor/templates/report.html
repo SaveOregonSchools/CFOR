@@ -1,8 +1,9 @@
 <!doctype html><title>{{ case.investigation.name }} - CFOR Evidence Report</title>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="{{ url_for('static', filename='console.css') }}">
+<script defer src="{{ url_for('static', filename='report.js') }}"></script>
 <body><main class="wrap workspace evidence-report">
-<div class="no-print toolbar"><a href="{{ url_for('investigation_case', key=case.investigation.investigation_key) }}">Back to case</a><button onclick="window.print()">Print</button></div>
+<div class="no-print toolbar"><a href="{{ url_for('investigation_case', key=case.investigation.investigation_key) }}">Back to case</a><button id="print-report">Print</button></div>
 <h1>CFOR Evidence Report</h1><h2>{{ case.investigation.name }}</h2>
 <p><b>Status:</b> {{ case.investigation.status }}<br><b>Scope:</b> {{ case.investigation.summary or 'Not recorded' }}<br><b>Generated:</b> {{ generated_at }}</p>
 <p class="report-note"><b>Research aid:</b> Detector observations and interest scores identify records for human review. They are not legal conclusions. Penalty records are separately sourced context.</p>

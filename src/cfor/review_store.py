@@ -5,13 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import secrets
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Iterable
 
-from flask import has_request_context, url_for
+from flask import abort, g, has_request_context, url_for
 
+from cfor.access import web as access
 from cfor.common import PROJECT_ROOT, html_escape
 
 
@@ -25,15 +28,49 @@ REVIEW_LABELS = {
 }
 
 
+def _personal_key(account: int) -> str:
+    """Bind a random workspace to an identity, even across moves and password changes.
+
+    An independent store can reuse both numeric ids and names. Neither is safe as
+    a file name. The CFOR-specific table travels with snapshots of the store.
+    """
+    lookup = "SELECT workspace FROM cfor_review_keys WHERE account=?"
+    with access.store().connect() as db:
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cfor_review_keys'"
+        ).fetchone()
+        row = db.execute(lookup, (account,)).fetchone() if exists else None
+    if row is None:
+        with access.store().connect(write=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS cfor_review_keys(
+                account INTEGER PRIMARY KEY REFERENCES identities(id),
+                workspace TEXT UNIQUE NOT NULL
+            )""")
+            db.execute("INSERT INTO cfor_review_keys VALUES (?,?) ON CONFLICT(account) DO NOTHING",
+                       (account, secrets.token_hex(24)))
+            row = db.execute(lookup, (account,)).fetchone()
+    if not re.fullmatch("[0-9a-f]{48}", row[0]):
+        raise RuntimeError("Invalid investigation workspace.")
+    return row[0]
+
+
 def current_reviews_db_path() -> Path:
-    return Path(
-        os.getenv("CFOR_REVIEWS_DB_PATH", str(DEFAULT_REVIEWS_DB))
-    ).expanduser()
+    base = Path(os.getenv("CFOR_REVIEWS_DB_PATH", str(DEFAULT_REVIEWS_DB))).expanduser()
+    if not has_request_context():
+        return base  # Offline operator tools continue to use the original sidecar.
+    actor = access.principal()
+    if not actor or actor.temporary:
+        abort(403)
+    if not access.personal_reviews():
+        return base
+    if "review_key" not in g:
+        g.review_key = _personal_key(actor.id)
+    return base.parent / (base.name + ".users") / (g.review_key + ".db")
 
 
 def connect_reviews() -> sqlite3.Connection:
     path = current_reviews_db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=5)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -500,6 +537,7 @@ def review_action_html(source_module: str, payload: dict) -> tuple[str, str]:
     action = url_for("save_review") if has_request_context() else "/reviews/save"
     return finding_id, f"""
       <form class="review-form" method="post" action="{html_escape(action)}">
+        {access.csrf_field()}
         <input type="hidden" name="finding_id" value="{html_escape(finding_id)}">
         <input type="hidden" name="source_module" value="{html_escape(source_module)}">
         <input type="hidden" name="finding_json" value="{html_escape(finding_json)}">

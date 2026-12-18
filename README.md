@@ -2,7 +2,9 @@
 
 CFOR (Campaign Finance for Oregon, pronounced “see-fore”) is a local web application for searching, analyzing, and investigating Oregon campaign finance data. It provides focused queries for transactions, filers, contributors and payees, addresses, committee transfers, amended transactions, committee Statement of Organization history, Oregon penalty notices, explainable money-movement and reporting patterns, saved investigation cases, and optional natural-language database questions through a local Ollama model.
 
-The application reads a local SQLite database in read-only mode. Campaign finance data and generated exports are intentionally not stored in this repository.
+CFOR reads campaign data from a read-only SQLite database. Accounts and
+investigation notes use separate writable databases. Keep these files and
+generated exports out of version control.
 
 ## Requirements
 
@@ -72,24 +74,46 @@ The source contains approved snapshots and effective/expiration timestamps. It
 does not establish when the underlying officer, account, or election change
 occurred, so CFOR retains the cited organization-deadline rule as deferred.
 
+## Set up the first administrator
+
+CFOR requires sign-in and keeps its own accounts by default. For a new
+standalone installation, run these commands in a private terminal under the
+same operating-system account that will run CFOR. Replace `YOUR_LOGIN`
+with your login name and enter a 15–256 character passphrase when prompted.
+
+```powershell
+.venv\Scripts\python -m cfor.access status
+.venv\Scripts\python -m cfor.access init YOUR_LOGIN
+```
+
+To reuse an IRS990 login, follow the [shared account setup](docs/accounts.md#share-an-existing-irs990-account-directory)
+before running `init`. Set `CFOR_AUTH_DIR` to the existing account directory
+and use `grant YOUR_LOGIN Admin`. Each app has its own roles and sign-in.
+There is no default password or public registration.
+
 ## Run
 
 ```powershell
 .venv\Scripts\cfor.exe
 ```
 
-Open <http://127.0.0.1:5180>. Port 5180 is CFOR's default and can be changed with `CFOR_PORT`:
+On Windows open <http://127.0.0.1:5180> and sign in. Use the account menu
+to change your password or open **Accounts** as an Admin to add users.
+Set `CFOR_PORT` to change the default port.
 
 ```powershell
 $env:CFOR_PORT = "5181"
 .venv\Scripts\cfor.exe
 ```
 
-CFOR binds only to `127.0.0.1` by default. Set `CFOR_HOST` deliberately if the application needs to be reachable from another computer.
+Keep the local server on `127.0.0.1` with debug off. Plain HTTP is limited
+to loopback and requires `CFOR_AUTH_SECURE=0`, the Windows default. Other
+platforms default to HTTPS. For network use, set `CFOR_AUTH_SECURE=1` and
+use a production server behind a trusted HTTPS proxy.
 
-See [Hosting CFOR on Brad](docs/linux-readiness.md) for the Linux readiness
-assessment, storage estimates, access controls and recovery checks. CFOR has
-no built-in login. Keep the review database private.
+See [Accounts and investigations](docs/accounts.md) for roles, storage,
+password recovery and backups. [Hosting CFOR on Brad](docs/linux-readiness.md)
+covers Linux readiness and staging checks.
 
 ## Research Console
 
@@ -130,7 +154,8 @@ Check the selected dates, subject, sources and filters in the results.
 The [research and investigation guide](docs/research-and-investigations.md)
 explains the available questions, matching rules and benchmark results.
 
-Copy `.env.example` to the ignored `.env` file and configure your local Ollama `/api/chat` endpoint(s) and model:
+Add the Ollama settings to your ignored `.env` file. If you have no `.env`
+yet, use `.env.example` as a starting point. Preserve any account settings.
 
 ```text
 OLLAMA_ENDPOINTS=http://localhost:11434/api/chat
@@ -162,7 +187,13 @@ are not forced into filer-level grouping.
 
 ## Investigation workflow
 
-Pattern-result rows include a local save/review control. A saved lead records a stable finding ID, investigation name, human review label, notes, interest score, committee IDs, transaction IDs, dates, and explanation in `data/cfor_reviews.db`. This sidecar database is ignored by Git and can be relocated with `CFOR_REVIEWS_DB_PATH`.
+Pattern-result rows include a save/review control. Each lead records a stable
+finding ID, investigation name, review label, notes, interest score, committee
+and transaction IDs, dates and an explanation. Users have personal cases.
+Admins can switch between personal cases and the shared workspace on
+**Investigations**. Existing cases remain in the shared Admin database at
+`data/cfor_reviews.db` or `CFOR_REVIEWS_DB_PATH`.
+[Back up personal cases with the account directory](docs/accounts.md#backup-and-restore).
 
 Open the **Investigation Dashboard** from the home page to:
 
@@ -216,7 +247,7 @@ be refreshed separately.
 The query modules live in `src/cfor/queries`. Each supplies metadata, form rendering,
 `run(form)` and `export_rows(form)`. Optional `preview(form, limit)` lets a module
 bound the database read. The web app requests one extra row to detect truncation.
-Outside debug mode, restart the app after changing modules or templates. Run
+Keep debug off and restart the app after changing modules or templates. Run
 tests against temporary databases. Never update an open immutable database in place.
 
 ### Investigation Patterns

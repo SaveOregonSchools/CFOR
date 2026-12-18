@@ -1,0 +1,126 @@
+/* The account menu remains on the identity row when navigation wraps. */
+.masthead span.home-link { display: flex; align-items: center; margin-right: auto; }
+.masthead .app-mark { flex: none; }
+.user-menu { position: relative; flex: none; }
+.user-menu summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding-inline: 5px;
+  border-radius: 9px;
+  font-size: 14px;
+}
+.user-menu summary::-webkit-details-marker { display: none; }
+.user-menu summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 3px 0;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.user-menu[open] summary::after { transform: rotate(225deg); margin-block: 3px 0; }
+.user-login { max-width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.user-initial {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--primary-dark);
+  background: #dff2f6;
+}
+.user-menu .surface {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 5px);
+  right: 0;
+  width: min(240px, 100vw - 2 * var(--gutter));
+  padding: 6px;
+  font-size: 14px;
+  box-shadow: 0 10px 30px #182c4626;
+}
+.user-identity {
+  display: grid;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.user-identity span { font-size: 13px; color: var(--muted); }
+.user-menu :is(a, button) {
+  display: flex;
+  width: 100%;
+  padding: 10px;
+  border-radius: 6px;
+  gap: 7px;
+  font-weight: 600;
+  color: var(--primary);
+}
+.user-menu :is(a, button, summary):hover, .user-menu [aria-current], .user-menu[open] summary { background: var(--panel); }
+
+/* Sign-in and password change */
+.auth-card {
+  --inset: clamp(20px, 4vw, 34px);
+  width: min(455px, 100%);
+  margin: clamp(0px, 6vh, 64px) auto 0;
+  padding: var(--inset);
+}
+.sign-in::before {
+  content: "";
+  display: block;
+  margin: calc(-1 * var(--inset)) calc(-1 * var(--inset)) 24px;
+  height: 104px;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: #103453 url("cascades.svg") right center / cover no-repeat;
+}
+.auth-card h2 { margin-top: 20px; font-size: 17px; }
+.auth-card code { display: block; margin-top: 8px; padding: 10px; border-radius: 6px; background: var(--panel); font-size: 13px; }
+.auth-card .hint, .account-add .hint { margin: 18px 0 0; }
+.auth-form, .auth-form label { display: grid; gap: 16px; min-width: 0; }
+.auth-form label { gap: 5px; font-weight: 600; font-size: 14px; }
+.auth-form :is(input, select) { min-width: 0; width: 100%; font-weight: 400; }
+.auth-card .auth-form { margin-top: 22px; }
+.auth-card button { margin-top: 4px; }
+
+/* Account administration */
+.account-list { width: min(840px, 100%); margin-inline: auto; }
+.account-list h2 { margin-top: 30px; font-size: 20px; }
+.account-list :is(h2, h3) span { font-weight: 500; color: var(--muted); }
+.account-list summary { color: var(--primary-dark); }
+.account-add .auth-form, .account-reset .auth-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.account-list .auth-form button { justify-self: start; align-self: end; }
+.account-list .account-reset button { grid-column: 1 / -1; }
+.account-row { position: relative; margin-top: 12px; padding: 18px 22px; }
+.account-row h3 { margin: 0; font-size: 17px; }
+.account-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 13px; margin-top: 6px; color: var(--muted); font-size: 13px; }
+.account-state .inactive { background: #ebeff5; color: #455970; }
+.account-controls, .account-controls .auth-form { display: flex; align-items: end; gap: 12px; }
+.account-controls { flex-wrap: wrap; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+.account-controls form:last-child { margin-left: auto; }
+.account-controls select { min-width: 115px; }
+.account-manage p:last-child { margin-bottom: 0; }
+.account-manage .hint, .account-reset { margin-top: 16px; }
+@media (min-width: 591px) {
+  .account-row h3, .account-state { margin-right: 110px; }
+  .account-manage > summary { position: absolute; top: 20px; right: 22px; padding-block: 8px; }
+}
+@media (min-width: 901px) and (max-width: 1110px), (max-width: 615px) {
+  .user-login { display: none; }
+}
+@media (max-width: 900px) {
+  .user-menu { margin-left: auto; }
+  .masthead .brand-link { margin-left: 0; }
+}
+@media (max-width: 590px) {
+  .auth-card { margin-top: 0; }
+  .account-add .auth-form, .account-reset .auth-form { grid-template-columns: minmax(0, 1fr); }
+  .account-manage > summary { margin-top: 12px; }
+  .account-controls form:last-child { margin-left: 0; }
+}
+@media (max-width: 450px) {
+  .masthead .home-link { flex: 1; min-width: 0; }
+  .user-menu + .brand-link { display: none; }
+}

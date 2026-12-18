@@ -2,14 +2,23 @@
 {% block content %}
 <div class="toolbar page-title">
   <div>{{ heading('folder', 'Investigation Dashboard') }}
-    <p class="note">Organize saved pattern leads, record decisions, and export evidence.</p>
+    <p class="note">{% if personal_reviews %}Your personal cases, notes and exclusions are visible only to your account in CFOR.{% else %}CFOR administrators share these cases, notes and exclusions.{% endif %}</p>
   </div>
+  {% if is_admin() %}
+  <form method="post" action="{{ url_for('switch_workspace') }}">
+    {{ csrf_field() }}
+    <button type="submit" class="secondary" name="workspace" value="{{ 'shared' if personal_reviews else 'personal' }}">
+      {{ 'Open shared admin cases' if personal_reviews else 'Open my personal cases' }}
+    </button>
+  </form>
+  {% endif %}
 </div>
 
 {% if request.args.get('created') %}<p class="success">Investigation created.</p>{% endif %}
 <section class="panel">
   <h3>Start a case</h3>
   <form method="post" action="{{ url_for('create_investigation_route') }}" class="case-form">
+    {{ csrf_field() }}
     <label>Name<input type="text" name="name" maxlength="120" required placeholder="Example: 2026 committee transfer review"></label>
     <label>Scope or working question<textarea name="summary" rows="3" maxlength="4000" placeholder="What are you trying to understand?"></textarea></label>
     <div><button type="submit">Create investigation</button></div>

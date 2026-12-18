@@ -4,7 +4,10 @@ import sqlite3
 from pathlib import Path
 from typing import List
 
+from dotenv import load_dotenv
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(PROJECT_ROOT / ".env")
 DEFAULT_DB = PROJECT_ROOT / "data" / "oregon_cf.db"
 DB_PATH = Path(os.getenv("OR_CF_DB_PATH", str(DEFAULT_DB))).expanduser()
 

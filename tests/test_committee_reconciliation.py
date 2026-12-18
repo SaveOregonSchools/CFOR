@@ -136,13 +136,12 @@ def test_invalid_options(options):
         query(**options)
 
 
-def test_web_preview_export_and_help(db):
+def test_web_preview_export_and_help(db, web):
     populate(db, [
         ("1", "2025-01-01", "1", "2", 1000, "source"),
         ("2", "2025-01-01", "1", "2", 1000, "target"),
     ])
-    from cfor.web import app
-    client = app.test_client()
+    client = web.app.test_client()
     page = client.get("/query/committee_reconciliation")
     assert page.status_code == 200
     assert b"How it works" in page.data
