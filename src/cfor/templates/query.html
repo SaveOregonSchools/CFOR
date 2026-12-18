@@ -45,17 +45,32 @@
       <input type="number" name="_limit" value="{{ form.get('_limit', 500) }}" min="1" max="10000">
     </label>
     <button type="submit">{{ icon('play') }}Run Query</button>
-    {% if not sql %}
+    {% if not sql and not form.get('_ask_run') %}
       <button type="submit" class="secondary" formaction="{{ url_for('export') }}" formmethod="post">{{ icon('download') }}Export CSV (full result)</button>
     {% endif %}
     <a class="clear" href="{{ url_for('query_page', qkey=qkey) }}">Reset filters</a>
   </div>
-  <div class="running-msg" role="status" hidden>Running query…</div>
+  <div class="running-msg" role="status" hidden>
+    Running query…
+    {% if qkey == 'ask_database' %}
+      <button type="button" class="secondary" id="cancel-ask" data-url="{{ url_for('ask_cancel') }}">Cancel</button>
+    {% endif %}
+  </div>
 </form>
 {% if error %}
   <p class="err" role="alert" tabindex="-1">{{ error }}</p>
 {% elif headers and rows is not none %}
   <section class="results" aria-labelledby="result-title" tabindex="-1"{% if request.method == "POST" %} data-submitted{% endif %}>
+    {% if qkey == 'ask_database' and form.get('_ask_run') %}
+      <div class="toolbar sql-heading research-answer">
+        <div><h2>Research scope</h2><p>{{ form.get('_ask_summary') }}</p></div>
+        <form method="post" action="{{ url_for('export') }}">
+          <input type="hidden" name="qkey" value="ask_database">
+          <input type="hidden" name="run_id" value="{{ form._ask_run }}">
+          <button type="submit" class="secondary">{{ icon('download') }}Export this answer as CSV</button>
+        </form>
+      </div>
+    {% endif %}
     {% if sql %}
       <div class="toolbar sql-heading">
         <h2>Generated SQL</h2><span class="status-pill">{{ sql.status | replace('_', ' ') | title }}</span>
@@ -75,12 +90,18 @@
       <a class="clear" href="#filters">Back to filters</a>
     </div>
     {% if rows %}
-      <div class="result-grid" tabindex="0" role="region" aria-label="Query results">
+      {% set patterns = qkey in ['committee_activity_patterns', 'coordination_patterns', 'investigation_patterns'] %}
+      {% if patterns %}
+        <label class="column-toggle"><input id="full-columns" type="checkbox"> Show all result columns</label>
+      {% endif %}
+      <div class="result-grid{% if patterns %} leads{% endif %}" tabindex="0" role="region" aria-label="Query results">
         <table>
-          <thead><tr>{% for h in headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+          <thead><tr>{% if patterns %}<th class="lead-summary">Review priority and evidence</th>{% endif %}{% for h in headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
           <tbody>
             {% for row in rows %}
-              <tr>{% for value in row -%}
+              <tr>
+              {% if patterns %}{% include "_lead_summary.html" %}{% endif %}
+              {% for value in row -%}
                 <td>{% if headers[loop.index0] in trusted_html_columns %}{{ value | safe }}{% elif value is not none %}{{ value }}{% endif %}</td>
               {%- endfor %}</tr>
             {% endfor %}

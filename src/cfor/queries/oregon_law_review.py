@@ -14,7 +14,8 @@ from cfor.legal_rules import (
     load_oregon_law_ruleset,
     oregon_law_rule,
 )
-from cfor.review_store import filter_excluded_rows, review_action_html
+from cfor.queries._filing_history import current_cte, filing_cte, timing_description
+from cfor.review_store import all_excluded_ids, review_action_html
 
 
 RULESET = load_oregon_law_ruleset()
@@ -113,6 +114,9 @@ def render_fields(form) -> str:
     </div>
     <p class="hint">
       “All actionable” runs rules that can produce a field-level review lead.
+      It skips rows without a reported annual aggregate in the two detail checks
+      and omits amendments with no verified original in the timing check.
+      Select those rules directly to see uncertain records.
       The in-kind cross-report rule is targeted and must be selected directly
       because an unmatched public record is classified as “cannot evaluate.”
     </p>
@@ -167,32 +171,6 @@ def _options(form) -> dict:
     }
 
 
-def _ranked_cte(options: dict) -> tuple[str, list[object]]:
-    placeholders = ",".join("?" for _ in options["filer_ids"])
-    sql = f"""
-    WITH ranked_transactions AS (
-        SELECT
-            t.*,
-            ROW_NUMBER() OVER (
-                PARTITION BY COALESCE(
-                    NULLIF(TRIM(t.ORIGINAL_ID), ''),
-                    NULLIF(TRIM(t.TRAN_ID), ''),
-                    'source-line-' || t.source_line_number
-                )
-                ORDER BY
-                    CASE WHEN TRIM(t.TRAN_ID) GLOB '[0-9]*'
-                         THEN CAST(t.TRAN_ID AS INTEGER) ELSE -1 END DESC,
-                    COALESCE(t.filed_date_iso, '') DESC,
-                    t.source_line_number DESC
-            ) AS current_rank
-        FROM transactions AS t
-        WHERE t.FILER_ID IN ({placeholders})
-          AND t.tran_date_iso BETWEEN ? AND ?
-    )
-    """
-    return sql, [*options["filer_ids"], options["start_date"], options["end_date"]]
-
-
 def _record(row, **extra) -> dict:
     value = {
         "transaction_date": row["tran_date_iso"] or "",
@@ -212,28 +190,25 @@ def _record(row, **extra) -> dict:
 
 
 def _late_filing_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    cte, params = _ranked_cte(options)
-    params.extend([options["min_late_hours"], options["max_rows"] * 3])
+    cte, params = filing_cte(conn, options)
     rows = conn.execute(
-        cte
-        + """
-        SELECT *,
-               24.0 * (JULIANDAY(filed_date_iso) - JULIANDAY(due_date_iso)) AS hours_late
-        FROM ranked_transactions
-        WHERE current_rank = 1
-          AND filed_date_iso IS NOT NULL
-          AND due_date_iso IS NOT NULL
-          AND 24.0 * (JULIANDAY(filed_date_iso) - JULIANDAY(due_date_iso)) >= ?
-        ORDER BY hours_late DESC, ABS(COALESCE(amount_num, 0)) DESC
+        cte + """
+        SELECT *, 24.0 * delay_days AS hours_late
+        FROM timing
+        WHERE 24.0 * delay_days >= ?
+          AND (original_known OR ?)
+          AND (prior_id IS NULL OR prior_date BETWEEN ? AND ?)
+        ORDER BY original_known DESC, hours_late DESC, ABS(amount_num) DESC, TRAN_ID
         LIMIT ?
         """,
-        params,
+        [*params, options["min_late_hours"], options["rule_id"] != "all",
+         RULESET["supported_transaction_start"], RULESET["supported_transaction_end"],
+         options["max_rows"] * 3 + len(options.get("excluded", ()))],
     ).fetchall()
     output = []
     for row in rows:
-        hours = float(row["hours_late"] or 0)
-        amended = "amend" in str(row["TRAN_STATUS"] or "").casefold()
-        state = "additional_facts_needed" if amended else "potential_issue"
+        hours = float(row["hours_late"])
+        known = bool(row["original_known"])
         severity = "high_attention" if hours >= 24 * 180 else (
             "attention" if hours >= 24 * 30 else "review"
         )
@@ -241,32 +216,43 @@ def _late_filing_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
             _record(
                 row,
                 rule_id="or_recorded_filing_after_due",
-                result_state=state,
-                severity=severity,
-                fields_to_review="original filing history" if amended else "filing timing",
+                result_state="potential_issue" if known else "additional_facts_needed",
+                severity=severity if known else "review",
+                fields_to_review="filing timing" if known else "original filing history",
+                evidence_ids=row["evidence_ids"],
+                filed_date=str(row["report_filed"])[:19],
+                due_date=str(row["report_due"])[:19],
                 evidence_summary=(
-                    f"Transaction {row['TRAN_ID']} is dated {row['tran_date_iso']}; "
-                    f"the export records due date {str(row['due_date_iso'])[:19]} and "
-                    f"filing date {str(row['filed_date_iso'])[:19]}, approximately "
-                    f"{hours:,.1f} hours later. Transaction status is "
-                    f"{row['TRAN_STATUS'] or 'not stated'}."
+                    f"{timing_description(row)} Recorded due date {str(row['report_due'])[:19]} "
+                    f"and filing date {str(row['report_filed'])[:19]} are approximately "
+                    f"{hours:,.1f} hours apart."
                 ),
             )
         )
     return output
 
 
+def _detail_amount(row: sqlite3.Row) -> str:
+    if row["aggregate_amount_num"] is None:
+        return (
+            f"The annual aggregate is missing. The single {row['SUBTYPE']} amount "
+            f"is ${float(row['amount_num']):,.2f}. Verify whether this rule applies "
+            f"to this subtype. The export contains a record"
+        )
+    return f"The export records calendar-year aggregate ${float(row['aggregate_amount_num']):,.2f}"
+
+
 def _contributor_detail_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    cte, params = _ranked_cte(options)
-    params.append(options["max_rows"] * 3)
+    cte, params = current_cte(conn, options)
+    params.append(options["rule_id"] != "all")
+    params.append(options["max_rows"] * 3 + len(options.get("excluded", ())))
     rows = conn.execute(
         cte
         + """
         SELECT *
-        FROM ranked_transactions
-        WHERE current_rank = 1
-          AND transaction_direction = 'money_in'
-          AND COALESCE(aggregate_amount_num, amount_num, 0) > 100
+        FROM current_rows
+        WHERE transaction_direction = 'money_in'
+          AND (aggregate_amount_num > 100 OR (? AND aggregate_amount_num IS NULL AND amount_num > 100))
           AND COALESCE(CONTRIBUTOR_PAYEE, '') NOT LIKE 'Miscellaneous%$100%'
           AND COALESCE(CONTRIBUTOR_PAYEE, '') NOT LIKE 'Miscellaneous%under $100%'
           AND (
@@ -293,7 +279,7 @@ def _contributor_detail_rows(conn: sqlite3.Connection, options: dict) -> list[di
                   )
               )
           )
-        ORDER BY COALESCE(aggregate_amount_num, amount_num, 0) DESC, tran_date_iso DESC
+        ORDER BY aggregate_amount_num DESC, amount_num DESC, tran_date_iso DESC, TRAN_ID
         LIMIT ?
         """,
         params,
@@ -344,13 +330,13 @@ def _contributor_detail_rows(conn: sqlite3.Connection, options: dict) -> list[di
                 row,
                 rule_id="or_contributor_detail_over_100",
                 result_state=(
-                    "additional_facts_needed" if only_employment else "potential_issue"
+                    "additional_facts_needed" if only_employment or row["aggregate_amount_num"] is None
+                    else "potential_issue"
                 ),
-                severity="review" if only_employment else "attention",
+                severity="review" if only_employment or row["aggregate_amount_num"] is None else "attention",
                 fields_to_review=", ".join(missing),
                 evidence_summary=(
-                    f"The export records calendar-year aggregate "
-                    f"${float(row['aggregate_amount_num'] or row['amount_num'] or 0):,.2f} "
+                    f"{_detail_amount(row)} "
                     f"for {row['CONTRIBUTOR_PAYEE'] or '(blank contributor)'} and "
                     f"does not populate: {', '.join(missing)}. Book type is "
                     f"{row['BOOK_TYPE'] or '(blank)'}."
@@ -361,16 +347,16 @@ def _contributor_detail_rows(conn: sqlite3.Connection, options: dict) -> list[di
 
 
 def _payee_detail_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    cte, params = _ranked_cte(options)
-    params.append(options["max_rows"] * 3)
+    cte, params = current_cte(conn, options)
+    params.append(options["rule_id"] != "all")
+    params.append(options["max_rows"] * 3 + len(options.get("excluded", ())))
     rows = conn.execute(
         cte
         + """
         SELECT *
-        FROM ranked_transactions
-        WHERE current_rank = 1
-          AND transaction_direction = 'money_out'
-          AND COALESCE(aggregate_amount_num, amount_num, 0) > 100
+        FROM current_rows
+        WHERE transaction_direction = 'money_out'
+          AND (aggregate_amount_num > 100 OR (? AND aggregate_amount_num IS NULL AND amount_num > 100))
           AND COALESCE(CONTRIBUTOR_PAYEE, '') NOT LIKE 'Miscellaneous%$100%'
           AND COALESCE(CONTRIBUTOR_PAYEE, '') NOT LIKE 'Miscellaneous%under $100%'
           AND (
@@ -385,7 +371,7 @@ def _payee_detail_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
                   AND NULLIF(TRIM(PURP_DESC), '') IS NULL
               )
           )
-        ORDER BY COALESCE(aggregate_amount_num, amount_num, 0) DESC, tran_date_iso DESC
+        ORDER BY aggregate_amount_num DESC, amount_num DESC, tran_date_iso DESC, TRAN_ID
         LIMIT ?
         """,
         params,
@@ -405,12 +391,11 @@ def _payee_detail_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
             _record(
                 row,
                 rule_id="or_payee_detail_over_100",
-                result_state="potential_issue",
-                severity="attention" if len(missing) >= 2 else "review",
+                result_state="additional_facts_needed" if row["aggregate_amount_num"] is None else "potential_issue",
+                severity="attention" if len(missing) >= 2 and row["aggregate_amount_num"] is not None else "review",
                 fields_to_review=", ".join(missing),
                 evidence_summary=(
-                    f"The export records calendar-year aggregate "
-                    f"${float(row['aggregate_amount_num'] or row['amount_num'] or 0):,.2f} "
+                    f"{_detail_amount(row)} "
                     f"for payee {row['CONTRIBUTOR_PAYEE'] or '(blank payee)'} and "
                     f"does not populate: {', '.join(missing)}."
                 ),
@@ -420,15 +405,14 @@ def _payee_detail_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
 
 
 def _description_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    cte, params = _ranked_cte(options)
-    params.append(options["max_rows"] * 3)
+    cte, params = current_cte(conn, options)
+    params.append(options["max_rows"] * 3 + len(options.get("excluded", ())))
     rows = conn.execute(
         cte
         + """
         SELECT *
-        FROM ranked_transactions
-        WHERE current_rank = 1
-          AND NULLIF(TRIM(PURP_DESC), '') IS NULL
+        FROM current_rows
+        WHERE NULLIF(TRIM(PURP_DESC), '') IS NULL
           AND (
               PURPOSE_CODES LIKE '%(need description)%'
               OR PURPOSE_CODES LIKE '%Public Office Holder Expenses%'
@@ -471,15 +455,14 @@ def _description_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
 
 
 def _loan_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    cte, params = _ranked_cte(options)
-    params.append(options["max_rows"] * 3)
+    cte, params = current_cte(conn, options)
+    params.append(options["max_rows"] * 3 + len(options.get("excluded", ())))
     rows = conn.execute(
         cte
         + """
         SELECT *
-        FROM ranked_transactions
-        WHERE current_rank = 1
-          AND SUBTYPE LIKE 'Loan Received%'
+        FROM current_rows
+        WHERE SUBTYPE LIKE 'Loan Received%'
           AND (
               NULLIF(TRIM(CONTRIBUTOR_PAYEE), '') IS NULL
               OR NULLIF(TRIM(INTRST_RATE), '') IS NULL
@@ -517,41 +500,57 @@ def _loan_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
 
 
 def _in_kind_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    cte, params = _ranked_cte(options)
-    params.append(options["max_rows"] * 3)
+    cte, params = current_cte(conn, options)
+    params.append(options["max_rows"] * 3 + len(options.get("excluded", ())))
+    columns = {row[1].lower() for row in conn.execute("PRAGMA table_info(committee_money_edges)")}
+    if not columns:
+        raise ValueError("The committee ledger is unavailable for the in-kind comparison.")
+    subtype = "e.subtype" if "subtype" in columns else "NULL"
     rows = conn.execute(
-        cte
-        + """
+        cte + f"""
         SELECT rt.*,
-               CASE WHEN EXISTS (
-                   SELECT 1
-                   FROM committee_money_edges AS own
-                   JOIN committee_money_edges AS counterpart
-                     ON counterpart.source_committee_id = own.source_committee_id
-                    AND counterpart.target_committee_id = own.target_committee_id
-                    AND counterpart.transaction_date = own.transaction_date
-                    AND ABS(counterpart.amount - own.amount) < 0.005
-                    AND counterpart.reporter_role <> own.reporter_role
-                   WHERE own.transaction_id = rt.TRAN_ID
-               ) THEN 1 ELSE 0 END AS exact_cross_report
-        FROM ranked_transactions AS rt
-        WHERE rt.current_rank = 1
-          AND rt.SUBTYPE = 'In-Kind Contribution'
+               MAX(e.transaction_id = rt.TRAN_ID) AS own_present,
+               COUNT(e.transaction_id) AS group_size,
+               SUM(e.reporter_role = 'source') AS source_count,
+               MAX(CASE WHEN e.reporter_role = 'source' THEN e.transaction_id END) AS other_id,
+               MAX(CASE WHEN e.reporter_role = 'source' THEN {subtype} END) AS other_subtype
+        FROM current_rows AS rt
+        LEFT JOIN committee_money_edges AS e
+          ON e.source_committee_id = rt.CONTRIBUTOR_PAYEE_COMMITTEE_ID
+         AND e.target_committee_id = rt.FILER_ID
+         AND e.transaction_date = rt.tran_date_iso
+         AND ABS(e.amount - rt.amount_num) < 0.005
+        WHERE rt.SUBTYPE = 'In-Kind Contribution'
           AND NULLIF(TRIM(rt.CONTRIBUTOR_PAYEE_COMMITTEE_ID), '') IS NOT NULL
-        ORDER BY rt.tran_date_iso DESC, ABS(COALESCE(rt.amount_num, 0)) DESC
+        GROUP BY rt.TRAN_ID
+        ORDER BY rt.tran_date_iso DESC, ABS(COALESCE(rt.amount_num, 0)) DESC, rt.TRAN_ID
         LIMIT ?
         """,
         params,
     ).fetchall()
     output = []
     for row in rows:
-        exact = bool(row["exact_cross_report"])
-        if exact:
-            state = "appears_consistent"
-            fields = "matching committee report"
+        evidence_ids = row["TRAN_ID"]
+        if row["source_count"] and (
+            not row["own_present"] or row["group_size"] != 2 or row["source_count"] != 1
+        ):
+            state = "cannot_evaluate"
+            fields = "competing reports or missing association"
             summary = (
-                f"Transaction {row['TRAN_ID']} has an exact same-date, same-amount "
-                "committee-money record reported from the other committee role."
+                f"Transaction {row['TRAN_ID']} has no unique pairing among "
+                f"{row['group_size']} same-date, same-amount committee records."
+            )
+        elif row["source_count"]:
+            other_subtype = row["other_subtype"]
+            different = other_subtype and "in-kind" not in other_subtype.casefold()
+            state = "cannot_evaluate" if different else "appears_consistent"
+            fields = "transaction association and subtype"
+            if not different:
+                evidence_ids = f"{row['TRAN_ID']},{row['other_id']}"
+            summary = (
+                f"Transaction {row['TRAN_ID']} has the same date and amount as "
+                f"source report {row['other_id']} ({other_subtype or 'subtype unavailable'}). "
+                "The public fields do not establish an association."
             )
         else:
             state = "cannot_evaluate"
@@ -567,6 +566,7 @@ def _in_kind_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
             _record(
                 row,
                 rule_id="or_in_kind_cross_report",
+                evidence_ids=evidence_ids,
                 result_state=state,
                 severity="information",
                 fields_to_review=fields,
@@ -588,6 +588,16 @@ RUNNERS = {
 
 def _format(raw_rows: list[dict], options: dict) -> List[Tuple]:
     output = []
+    state_order = {
+        "potential_issue": 0, "additional_facts_needed": 1, "cannot_evaluate": 2,
+        "appears_consistent": 3, "not_applicable": 4,
+    }
+    severity_order = {"high_attention": 0, "attention": 1, "review": 2, "information": 3}
+    # Preserve each rule's numeric priority within tiers. Build citation links
+    # and save forms only for candidates that can reach the visible results.
+    raw_rows.sort(key=lambda row: (
+        state_order[row["result_state"]], severity_order.get(row["severity"], 9), row["rule_id"]
+    ))
     for row in raw_rows:
         rule = oregon_law_rule(row["rule_id"])
         committee_ids = [row["filer_id"]]
@@ -614,7 +624,8 @@ def _format(raw_rows: list[dict], options: dict) -> List[Tuple]:
             "first_date": row["transaction_date"],
             "last_date": row["transaction_date"],
             "committee_ids": ", ".join(value for value in committee_ids if value),
-            "transaction_ids": row["transaction_id"],
+            "transaction_ids": row.get("evidence_ids", row["transaction_id"]),
+            "review_method": "original-filing-v2",
             "explanation": explanation,
             "interest_score": score,
             "rule_id": row["rule_id"],
@@ -623,6 +634,8 @@ def _format(raw_rows: list[dict], options: dict) -> List[Tuple]:
             "citation": citation_text(rule),
         }
         finding_id, action = review_action_html(META["key"], payload)
+        if finding_id in options.get("excluded", ()):
+            continue
         output.append(
             (
                 RULESET["version"],
@@ -651,25 +664,14 @@ def _format(raw_rows: list[dict], options: dict) -> List[Tuple]:
                 action,
             )
         )
-    state_order = {
-        "potential_issue": 0,
-        "additional_facts_needed": 1,
-        "cannot_evaluate": 2,
-        "appears_consistent": 3,
-        "not_applicable": 4,
-    }
-    severity_order = {"high_attention": 0, "attention": 1, "review": 2, "information": 3}
-    output.sort(
-        key=lambda value: (
-            state_order[value[1]], severity_order.get(value[2], 9),
-            value[6], value[3], value[9],
-        )
-    )
-    return output[: options["max_rows"]]
+        if len(output) >= options["max_rows"]:
+            break
+    return output
 
 
 def _query(form) -> List[Tuple]:
     options = _options(form or {})
+    options["excluded"] = all_excluded_ids(META["key"])
     conn = connect_ro()
     conn.row_factory = sqlite3.Row
     try:
@@ -680,7 +682,7 @@ def _query(form) -> List[Tuple]:
                 raw.extend(RUNNERS[rule["rule_id"]](conn, options))
         else:
             raw.extend(RUNNERS[selected](conn, options))
-        return filter_excluded_rows(_format(raw, options))
+        return _format(raw, options)
     finally:
         conn.close()
 

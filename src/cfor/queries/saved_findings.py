@@ -109,7 +109,7 @@ def _iter_rows(form, limit=None):
 
     evidence_id = (f.get("evidence_id") or "").strip()
     if evidence_id:
-        clauses.append("(committee_ids LIKE ? OR transaction_ids LIKE ?)")
+        clauses.append("(full_committee_ids LIKE ? OR full_transaction_ids LIKE ?)")
         params.extend([f"%{evidence_id}%", f"%{evidence_id}%"])
 
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
@@ -127,8 +127,8 @@ def _iter_rows(form, limit=None):
                 interest_score,
                 first_date,
                 last_date,
-                committee_ids,
-                transaction_ids,
+                full_committee_ids,
+                full_transaction_ids,
                 explanation,
                 notes,
                 exclusion_reason,
@@ -136,7 +136,7 @@ def _iter_rows(form, limit=None):
                 source_module,
                 created_at,
                 updated_at
-            FROM finding_reviews
+            FROM review_evidence
             {where_sql}
             ORDER BY updated_at DESC, investigation_name, finding_id
             LIMIT ?

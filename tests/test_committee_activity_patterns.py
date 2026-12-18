@@ -51,6 +51,7 @@ def test_repeated_amount_and_hub_spoke_detectors(tmp_path, monkeypatch) -> None:
         create_investigation_tables(conn)
 
     monkeypatch.setattr(cfor.common, "DB_PATH", db_path)
+    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "reviews.db"))
     common_form = {
         "committee_id": "1",
         "min_amount": "50",
@@ -66,8 +67,8 @@ def test_repeated_amount_and_hub_spoke_detectors(tmp_path, monkeypatch) -> None:
     assert repeated[0][1] == "Repeated-amount outbound burst"
     assert repeated[0][7] == 3
     assert repeated[0][9] == "1,000.00"
-    assert repeated[0][16]
-    assert 'action="/reviews/save"' in repeated[0][17]
+    assert repeated[0][-2]
+    assert 'action="/reviews/save"' in repeated[0][-1]
 
     annual = committee_activity_patterns._query(
         {**common_form, "pattern_type": "annual_shift"}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 import re
 import sqlite3
 from datetime import date
@@ -10,7 +11,8 @@ from functools import cache
 from typing import Iterable, List, Tuple
 
 from cfor.common import connect_ro, html_escape, parse_id_list
-from cfor.review_store import filter_excluded_rows, review_action_html
+from cfor.cash_ledger import prepare_ledger
+from cfor.queries import _pattern_tools as tools
 
 
 META = {
@@ -42,6 +44,7 @@ HEADERS = [
     "penalty_context",
     "transaction_ids",
     "explanation",
+    *tools.ASSESSMENT_HEADERS,
     "finding_id",
     "review_action",
 ]
@@ -66,7 +69,7 @@ def _options_html(selected: str) -> str:
 
 def _to_int(value, default: int, minimum: int, maximum: int) -> int:
     try:
-        parsed = int(value or default)
+        parsed = int(value)
     except (TypeError, ValueError):
         parsed = default
     return max(minimum, min(parsed, maximum))
@@ -74,7 +77,7 @@ def _to_int(value, default: int, minimum: int, maximum: int) -> int:
 
 def _to_float(value, default: float, minimum: float, maximum: float) -> float:
     try:
-        parsed = float(value or default)
+        parsed = float(value)
     except (TypeError, ValueError):
         parsed = default
     return max(minimum, min(parsed, maximum))
@@ -101,11 +104,13 @@ def render_fields(form) -> str:
       <label>Maximum pass-through coverage<br><input type="number" name="max_coverage" value="{html_escape(f.get('max_coverage', '150'))}" min="1" max="5000" step="1" style="width:130px;"> %</label>
       <label>Maximum findings<br><input type="number" name="max_rows" value="{html_escape(f.get('max_rows', '250'))}" min="1" max="2000" style="width:110px;"></label>
     </div>
+    {tools.controls(f)}
     <p class="hint">
-      Equal amounts and close timing can have ordinary campaign explanations.
-      “Pass-through” here means only that an inbound committee transfer was
-      followed by rapid outbound transfers of a roughly comparable total.
-      It does not claim concealment, common control, or a legal violation.
+      Equal amounts and close timing can reflect ordinary campaign schedules.
+      The pass-through screen compares an incoming amount to other payments in the
+      window. It cannot trace particular dollars. Shared names found on at least 20
+      committees carry no weight. A filing service could explain a shared name.
+      Each screen considers up to 10,000 windows before grouping.
     </p>
     """
 
@@ -120,6 +125,7 @@ def _options(form) -> dict:
     return {
         "focus_id": ids[0],
         "pattern_type": selected,
+        **tools.options(form or {}),
         "start_date": ((form or {}).get("start_date") or "").strip(),
         "end_date": ((form or {}).get("end_date") or "").strip(),
         "min_amount": _to_float((form or {}).get("min_amount"), 500, 0, 1e9),
@@ -144,231 +150,122 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"
         )
     }
-    if not {"v_committee_money_edges", "committee_filing_people"}.issubset(present):
+    if not {"committee_money_edges", "committee_filing_people"}.issubset(present):
         raise RuntimeError(
             "Investigation data is unavailable. Run "
             ".venv\\Scripts\\python scripts\\build_investigation_data.py first."
         )
 
 
-def _date_clauses(alias: str, options: dict, params: list) -> list[str]:
-    clauses = []
-    if options["start_date"]:
-        clauses.append(f"{alias}.transaction_date >= ?")
-        params.append(options["start_date"])
-    if options["end_date"]:
-        clauses.append(f"{alias}.transaction_date <= ?")
-        params.append(options["end_date"])
-    return clauses
+def _window_args(options):
+    return dict(options, start=options["start_date"] or "0001-01-01",
+                stop=options["end_date"] or "9999-12-31")
 
 
-def _dedupe(rows: list[sqlite3.Row]) -> list[dict]:
-    seen: set[tuple[str, ...]] = set()
-    output = []
-    for row in rows:
-        ids = tuple(
-            sorted({value for value in (row["transaction_ids"] or "").split(",") if value})
-        )
-        if not ids or ids in seen:
-            continue
-        seen.add(ids)
-        value = dict(row)
-        value["transaction_ids"] = ", ".join(ids)
-        output.append(value)
-    return output
-
-
-def _synchronized_equal(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    seed_params: list[object] = [options["min_amount"]]
-    seed_clauses = ["amount >= ?"]
-    seed_clauses.extend(_date_clauses("v_committee_money_edges", options, seed_params))
-    edge_params: list[object] = []
-    edge_clauses = _date_clauses("e", options, edge_params)
-    edge_sql = "\n         AND " + "\n         AND ".join(edge_clauses) if edge_clauses else ""
-    params = [
-        *seed_params,
-        options["min_amount"],
-        options["window_days"],
-        *edge_params,
-        options["min_participants"],
-        options["focus_id"],
-        options["focus_id"],
-        options["max_rows"] * 5,
-    ]
-    rows = conn.execute(
-        f"""
+def _inbound(conn, options, *, equal):
+    # A valid window has a payment involving the focus. Work backwards from
+    # those payments to find possible start dates, then load each full window.
+    label = ("Synchronized equal-amount transfers" if equal
+             else "Converging committee-funding burst")
+    rows = conn.execute(f"""
         WITH seeds AS (
-            SELECT DISTINCT
-                target_committee_id,
-                transaction_date AS start_date,
-                ROUND(amount, 2) AS common_amount
-            FROM v_committee_money_edges
-            WHERE {' AND '.join(seed_clauses)}
+            SELECT DISTINCT anchor.target_committee_id, e.transaction_date AS start_date,
+                   {"e.amount" if equal else "NULL"} AS common_amount
+            FROM temp.cfor_cash_flows AS anchor
+            JOIN temp.cfor_cash_flows AS e
+              ON e.target_committee_id = anchor.target_committee_id
+             AND e.transaction_date BETWEEN DATE(anchor.transaction_date, '-' || :window_days || ' days')
+                                      AND anchor.transaction_date
+             AND e.transaction_date >= :start AND e.amount >= :min_amount
+             {"AND e.amount = anchor.amount" if equal else ""}
+            WHERE (anchor.source_committee_id = :focus_id OR anchor.target_committee_id = :focus_id)
+              AND anchor.amount >= :min_amount AND anchor.transaction_date BETWEEN :start AND :stop
         )
-        SELECT
-            'Synchronized equal-amount transfers' AS pattern_type,
-            MIN(e.transaction_date) AS first_date,
+        SELECT :label AS pattern_type, MIN(e.transaction_date) AS first_date,
             MAX(e.transaction_date) AS last_date,
-            NULL AS committee_a_id,
-            NULL AS committee_a_name,
-            e.target_committee_id AS committee_b_id,
-            MAX(e.target_committee_name) AS committee_b_name,
+            NULL AS committee_a_id, NULL AS committee_a_name,
+            e.target_committee_id AS committee_b_id, MAX(e.target_committee_name) AS committee_b_name,
             GROUP_CONCAT(DISTINCT e.source_committee_id) AS other_committee_ids,
-            GROUP_CONCAT(DISTINCT e.source_committee_name) AS other_committee_names,
             COUNT(DISTINCT e.source_committee_id) + 1 AS participant_count,
-            COUNT(*) AS transaction_count,
-            s.common_amount AS inbound_amount,
-            SUM(e.amount) AS outbound_amount,
-            NULL AS coverage_pct,
-            GROUP_CONCAT(DISTINCT e.transaction_id) AS transaction_ids
+            COUNT(*) AS transaction_count, s.common_amount AS inbound_amount,
+            SUM(ROUND(e.amount * 100)) / 100.0 AS outbound_amount,
+            NULL AS coverage_pct, GROUP_CONCAT(e.evidence_ids) AS transaction_ids,
+            GROUP_CONCAT(e.transaction_id) AS representatives,
+            GROUP_CONCAT(e.match_status) AS statuses,
+            SUM(e.purpose_kind = 'other') AS other_purposes,
+            SUM(e.purpose_kind = 'unknown') AS unknown_purposes
         FROM seeds AS s
-        JOIN v_committee_money_edges AS e
+        JOIN temp.cfor_cash_flows AS e
           ON e.target_committee_id = s.target_committee_id
-         AND ROUND(e.amount, 2) = s.common_amount
-         AND e.amount >= ?
-         AND e.transaction_date BETWEEN s.start_date
-                                    AND DATE(s.start_date, '+' || ? || ' days')
-         {edge_sql}
+         AND e.transaction_date BETWEEN s.start_date AND DATE(s.start_date, '+' || :window_days || ' days')
+         AND e.transaction_date <= :stop AND e.amount >= :min_amount
+         {"AND e.amount = s.common_amount" if equal else ""}
         GROUP BY s.target_committee_id, s.start_date, s.common_amount
-        HAVING COUNT(DISTINCT e.source_committee_id) >= ?
-           AND (
-                e.target_committee_id = ?
-                OR SUM(CASE WHEN e.source_committee_id = ? THEN 1 ELSE 0 END) > 0
-           )
-        ORDER BY SUM(e.amount) DESC, first_date
-        LIMIT ?
-        """,
-        params,
-    ).fetchall()
-    return _dedupe(rows)
+        HAVING COUNT(DISTINCT e.source_committee_id) >= :min_participants
+        ORDER BY outbound_amount DESC, first_date, committee_b_id, s.common_amount
+        LIMIT 10000
+    """, dict(_window_args(options), label=label))
+    return [dict(r) for r in rows]
 
 
-def _converging_bursts(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    seed_params: list[object] = [options["min_amount"]]
-    seed_clauses = ["amount >= ?"]
-    seed_clauses.extend(_date_clauses("v_committee_money_edges", options, seed_params))
-    edge_params: list[object] = []
-    edge_clauses = _date_clauses("e", options, edge_params)
-    edge_sql = "\n         AND " + "\n         AND ".join(edge_clauses) if edge_clauses else ""
-    params = [
-        *seed_params,
-        options["min_amount"],
-        options["window_days"],
-        *edge_params,
-        options["min_participants"],
-        options["focus_id"],
-        options["focus_id"],
-        options["max_rows"] * 5,
-    ]
-    rows = conn.execute(
-        f"""
+def _synchronized_equal(conn, options):
+    return _inbound(conn, options, equal=True)
+
+
+def _converging_bursts(conn, options):
+    return _inbound(conn, options, equal=False)
+
+
+def _pass_through(conn, options):
+    rows = conn.execute("""
         WITH seeds AS (
-            SELECT DISTINCT target_committee_id, transaction_date AS start_date
-            FROM v_committee_money_edges
-            WHERE {' AND '.join(seed_clauses)}
+            SELECT edge_id FROM temp.cfor_cash_flows
+            WHERE (source_committee_id = :focus_id OR target_committee_id = :focus_id)
+              AND transaction_date BETWEEN :start AND :stop AND amount >= :min_amount
+            UNION
+            SELECT incoming.edge_id
+            FROM temp.cfor_cash_flows focus
+            JOIN temp.cfor_cash_flows incoming
+              ON incoming.target_committee_id = focus.source_committee_id
+             AND incoming.transaction_date BETWEEN DATE(focus.transaction_date, '-' || :window_days || ' days')
+                                               AND focus.transaction_date
+             AND incoming.transaction_date >= :start AND incoming.amount >= :min_amount
+             AND incoming.source_committee_id <> :focus_id
+            WHERE focus.target_committee_id = :focus_id AND focus.amount >= :min_amount
+              AND focus.transaction_date BETWEEN :start AND :stop
         )
-        SELECT
-            'Converging committee-funding burst' AS pattern_type,
-            MIN(e.transaction_date) AS first_date,
-            MAX(e.transaction_date) AS last_date,
-            NULL AS committee_a_id,
-            NULL AS committee_a_name,
-            e.target_committee_id AS committee_b_id,
-            MAX(e.target_committee_name) AS committee_b_name,
-            GROUP_CONCAT(DISTINCT e.source_committee_id) AS other_committee_ids,
-            GROUP_CONCAT(DISTINCT e.source_committee_name) AS other_committee_names,
-            COUNT(DISTINCT e.source_committee_id) + 1 AS participant_count,
-            COUNT(*) AS transaction_count,
-            NULL AS inbound_amount,
-            SUM(e.amount) AS outbound_amount,
-            NULL AS coverage_pct,
-            GROUP_CONCAT(DISTINCT e.transaction_id) AS transaction_ids
-        FROM seeds AS s
-        JOIN v_committee_money_edges AS e
-          ON e.target_committee_id = s.target_committee_id
-         AND e.amount >= ?
-         AND e.transaction_date BETWEEN s.start_date
-                                    AND DATE(s.start_date, '+' || ? || ' days')
-         {edge_sql}
-        GROUP BY s.target_committee_id, s.start_date
-        HAVING COUNT(DISTINCT e.source_committee_id) >= ?
-           AND (
-                e.target_committee_id = ?
-                OR SUM(CASE WHEN e.source_committee_id = ? THEN 1 ELSE 0 END) > 0
-           )
-        ORDER BY SUM(e.amount) DESC, first_date
-        LIMIT ?
-        """,
-        params,
-    ).fetchall()
-    return _dedupe(rows)
-
-
-def _pass_through(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    where_params: list[object] = [options["min_amount"]]
-    clauses = ["incoming.amount >= ?"]
-    clauses.extend(_date_clauses("incoming", options, where_params))
-    out_params: list[object] = []
-    out_date_clauses = _date_clauses("outgoing", options, out_params)
-    out_date_sql = (
-        "\n         AND " + "\n         AND ".join(out_date_clauses)
-        if out_date_clauses
-        else ""
-    )
-    params = [
-            options["min_amount"],
-            options["window_days"],
-            *out_params,
-            *where_params,
-            options["min_participants"],
-            options["min_coverage"],
-            options["max_coverage"],
-            options["focus_id"],
-            options["focus_id"],
-            options["focus_id"],
-            options["max_rows"] * 5,
-        ]
-    rows = conn.execute(
-        f"""
-        SELECT
-            'Rapid pass-through / dispersal' AS pattern_type,
-            incoming.transaction_date AS first_date,
-            MAX(outgoing.transaction_date) AS last_date,
-            incoming.source_committee_id AS committee_a_id,
-            incoming.source_committee_name AS committee_a_name,
-            incoming.target_committee_id AS committee_b_id,
-            incoming.target_committee_name AS committee_b_name,
+        SELECT 'Rapid pass-through / dispersal' AS pattern_type,
+            incoming.transaction_date AS first_date, MAX(outgoing.transaction_date) AS last_date,
+            incoming.source_committee_id AS committee_a_id, incoming.source_committee_name AS committee_a_name,
+            incoming.target_committee_id AS committee_b_id, incoming.target_committee_name AS committee_b_name,
             GROUP_CONCAT(DISTINCT outgoing.target_committee_id) AS other_committee_ids,
-            GROUP_CONCAT(DISTINCT outgoing.target_committee_name) AS other_committee_names,
             COUNT(DISTINCT outgoing.target_committee_id) + 2 AS participant_count,
-            COUNT(*) + 1 AS transaction_count,
-            incoming.amount AS inbound_amount,
-            SUM(outgoing.amount) AS outbound_amount,
-            100.0 * SUM(outgoing.amount) / incoming.amount AS coverage_pct,
-            incoming.transaction_id || ',' || GROUP_CONCAT(DISTINCT outgoing.transaction_id) AS transaction_ids
-        FROM v_committee_money_edges AS incoming
-        JOIN v_committee_money_edges AS outgoing
+            COUNT(*) + 1 AS transaction_count, incoming.amount AS inbound_amount,
+            SUM(ROUND(outgoing.amount * 100)) / 100.0 AS outbound_amount,
+            100.0 * SUM(ROUND(outgoing.amount * 100)) / ROUND(incoming.amount * 100) AS coverage_pct,
+            incoming.evidence_ids || ',' || GROUP_CONCAT(outgoing.evidence_ids) AS transaction_ids,
+            incoming.transaction_id || ',' || GROUP_CONCAT(outgoing.transaction_id) AS representatives,
+            GROUP_CONCAT(outgoing.edge_id) AS payout_ids,
+            incoming.match_status || ',' || GROUP_CONCAT(outgoing.match_status) AS statuses,
+            (incoming.purpose_kind = 'other') + SUM(outgoing.purpose_kind = 'other') AS other_purposes,
+            (incoming.purpose_kind = 'unknown') + SUM(outgoing.purpose_kind = 'unknown') AS unknown_purposes,
+            incoming.last_date < MIN(outgoing.first_date) AS ordered
+        FROM seeds
+        JOIN temp.cfor_cash_flows incoming ON incoming.edge_id = seeds.edge_id
+        JOIN temp.cfor_cash_flows outgoing
           ON outgoing.source_committee_id = incoming.target_committee_id
          AND outgoing.target_committee_id <> incoming.source_committee_id
-         AND outgoing.amount >= ?
+         AND outgoing.amount >= :min_amount
          AND outgoing.transaction_date BETWEEN incoming.transaction_date
-                                           AND DATE(incoming.transaction_date, '+' || ? || ' days')
-         {out_date_sql}
-        WHERE {' AND '.join(clauses)}
+                                           AND DATE(incoming.transaction_date, '+' || :window_days || ' days')
+         AND outgoing.transaction_date <= :stop
         GROUP BY incoming.edge_id
-        HAVING COUNT(DISTINCT outgoing.target_committee_id) >= ?
-           AND 100.0 * SUM(outgoing.amount) / incoming.amount BETWEEN ? AND ?
-           AND (
-                incoming.source_committee_id = ?
-                OR incoming.target_committee_id = ?
-                OR SUM(CASE WHEN outgoing.target_committee_id = ? THEN 1 ELSE 0 END) > 0
-           )
-        ORDER BY ABS(100.0 - coverage_pct), incoming.amount DESC, first_date
-        LIMIT ?
-        """,
-        params,
-    ).fetchall()
-    return _dedupe(rows)
+        HAVING COUNT(DISTINCT outgoing.target_committee_id) >= :min_participants
+           AND coverage_pct BETWEEN :min_coverage AND :max_coverage
+        ORDER BY ABS(100.0 - coverage_pct), incoming.amount DESC, first_date, incoming.edge_id
+        LIMIT 10000
+    """, _window_args(options))
+    return [dict(r) for r in rows]
 
 
 def _committee_label(conn: sqlite3.Connection, committee_id: str | None, name=None) -> str:
@@ -377,41 +274,14 @@ def _committee_label(conn: sqlite3.Connection, committee_id: str | None, name=No
     if name:
         cleaned = str(name).strip()
     else:
-        row = conn.execute(
-            "SELECT filer FROM filers WHERE filer_id = ?", (committee_id,)
-        ).fetchone()
-        cleaned = row[0] if row and row[0] else "Unknown committee"
+        cleaned = tools.committee_name(conn, committee_id)
     if re.search(rf"\(\s*{re.escape(str(committee_id))}\s*\)\s*$", cleaned):
         return cleaned
     return f"{cleaned} ({committee_id})"
 
 
-def _shared_people(
-    conn: sqlite3.Connection,
-    committee_ids: list[str],
-    first_date: str,
-    last_date: str,
-) -> str:
-    ids = sorted(set(committee_ids))[:300]
-    if len(ids) < 2:
-        return ""
-    placeholders = ",".join("?" for _ in ids)
-    rows = conn.execute(
-        f"""
-        SELECT MAX(person_name), COUNT(DISTINCT committee_id)
-        FROM committee_filing_people
-        WHERE relationship_type IN ('attester', 'statement_role')
-          AND committee_id IN ({placeholders})
-          AND first_transaction_date <= ?
-          AND last_transaction_date >= ?
-        GROUP BY person_name_norm
-        HAVING COUNT(DISTINCT committee_id) > 1
-        ORDER BY COUNT(DISTINCT committee_id) DESC, MAX(person_name)
-        LIMIT 10
-        """,
-        [*ids, last_date, first_date],
-    ).fetchall()
-    return "; ".join(row[0] for row in rows if row[0])
+def _shared_people(conn, committee_ids, first_date, last_date):
+    return tools.shared_names(conn, committee_ids, first_date, last_date)
 
 
 def _penalty_context(conn: sqlite3.Connection, committee_ids: list[str]) -> str:
@@ -439,111 +309,100 @@ def _penalty_context(conn: sqlite3.Connection, committee_ids: list[str]) -> str:
 
 
 def _score(row: dict, shared_people: bool, window_days: int) -> int:
-    elapsed = max(
-        0,
-        (date.fromisoformat(row["last_date"]) - date.fromisoformat(row["first_date"])).days,
-    )
-    timing = 15 if window_days == 0 else 15 * max(0, 1 - elapsed / max(1, window_days))
-    participant_points = min(20, max(0, int(row["participant_count"]) - 2) * 4)
+    elapsed = (date.fromisoformat(row["last_date"]) - date.fromisoformat(row["first_date"])).days
+    timing = 12 * max(0, 1 - elapsed / max(1, window_days))
+    participants = min(18, max(0, int(row["participant_count"]) - 2) * 3)
     total = float(row.get("outbound_amount") or row.get("inbound_amount") or 0)
-    amount_points = min(15, math.log10(total + 1) * 3)
-    shared_points = 10 if shared_people else 0
+    amount = min(10, math.log10(total + 1) * 2)
     if row["pattern_type"].startswith("Rapid pass-through"):
-        coverage_points = 20 * max(0, 1 - abs(float(row["coverage_pct"]) - 100) / 100)
-        base = 35
+        base = 30 + 15 * max(0, 1 - abs(row["coverage_pct"] - 100) / 100)
+        if not row["ordered"]:
+            timing = -8
+        base -= min(18, row["competing"] * 5)
     elif row["pattern_type"].startswith("Synchronized"):
-        coverage_points = 10
-        base = 40
-    else:
-        coverage_points = 0
         base = 30
-    return min(100, round(base + timing + participant_points + amount_points + shared_points + coverage_points))
+        if row.get("inbound_amount") in (500, 1000, 1500, 2000, 2500, 3000, 5000, 10000):
+            base -= 7
+    else:
+        base = 22
+    score = base + timing + participants + amount + row["support_points"] + (3 if shared_people else 0)
+    return max(0, min(100, round(score)))
 
 
 def _explanation(row: dict, a: str, b: str, others: list[str]) -> str:
     if row["pattern_type"].startswith("Rapid pass-through"):
+        order = "The order is uncertain. " if not row["ordered"] else ""
         return (
-            f"{a} sent ${float(row['inbound_amount']):,.2f} to {b}; within the "
-            f"selected window {b} sent ${float(row['outbound_amount']):,.2f} "
-            f"to {len(others)} other committees ({float(row['coverage_pct']):.1f}% "
-            "of the inbound amount)."
+            f"Reports show ${row['inbound_amount']:,.2f} from {a} to {b} and "
+            f"${row['outbound_amount']:,.2f} from {b} to {len(others)} committees "
+            f"({row['coverage_pct']:.1f}% of the inbound amount). "
+            f"{order}Other receipts or existing balances could fund the payments."
         )
-    if row["pattern_type"].startswith("Synchronized"):
-        return (
-            f"{len(others)} committees each sent ${float(row['inbound_amount']):,.2f} "
-            f"to {b} between {row['first_date']} and {row['last_date']}."
-        )
+    term = (f" of ${row['inbound_amount']:,.2f} each"
+            if row["pattern_type"].startswith("Synchronized") else "")
     return (
-        f"{len(others)} committees sent {int(row['transaction_count'])} transfers "
-        f"totaling ${float(row['outbound_amount']):,.2f} to {b} between "
-        f"{row['first_date']} and {row['last_date']}."
+        f"Reports show {row['transaction_count']} payments{term} from {len(others)} "
+        f"committees to {b}, totaling ${row['outbound_amount']:,.2f}. "
+        "A shared fundraising deadline could explain the timing."
     )
 
 
 def _format(conn: sqlite3.Connection, raw_rows: list[dict], options: dict) -> List[Tuple]:
     if not raw_rows:
         return []
-    # Shared names can change a score. Labels and penalty totals cannot.
-    ranked = []
     for row in raw_rows:
-        other_ids = sorted(
-            {value for value in (row.get("other_committee_ids") or "").split(",") if value}
+        row["other_ids"] = sorted(set(tools.split_ids(row.get("other_committee_ids"))))
+        row["committee_ids"] = ", ".join(
+            x for x in [row.get("committee_a_id"), row["committee_b_id"], *row["other_ids"]] if x
         )
-        committee_ids = [
-            value
-            for value in [row.get("committee_a_id"), row.get("committee_b_id"), *other_ids]
-            if value
-        ]
-        shared = _shared_people(
-            conn, committee_ids, row["first_date"], row["last_date"]
+        if "representatives" in row:
+            row["legacy_ids"] = ", ".join(sorted(tools.split_ids(row["representatives"])))
+            row["transaction_ids"] = ", ".join(sorted(tools.split_ids(row["transaction_ids"])))
+        row["flow_ids"] = set(tools.split_ids(row["transaction_ids"]))
+        row["payouts"] = tools.split_ids(row.get("payout_ids"))
+        tools.assess(row)
+    active = tools.eligible(META["key"], raw_rows, {})
+    usage = Counter(payout for r in active for payout in r["payouts"])
+    if options.get("queue"):
+        active = [r for r in active if r["queue"] == options["queue"]]
+    people = tools.filing_index(conn, active)
+    common = tools.common_names(conn)
+    for row in active:
+        row["competing"] = max((usage[p] - 1 for p in row["payouts"]), default=0)
+        row["shared"] = _shared_people(
+            people, tools.split_ids(row["committee_ids"]), row["first_date"], row["last_date"],
         )
-        interest_score = _score(row, bool(shared), options["window_days"])
-        ranked.append((interest_score, row, shared, committee_ids, other_ids))
-    ranked.sort(key=lambda item: (-item[0], item[1]["first_date"], item[1]["pattern_type"]))
-
-    # Scope this cache to one result so database replacements need no invalidation.
+        row["uncommon"] = tools.uncommon_overlap(row["shared"], common)
+        row["score"] = _score(row, row["uncommon"], options["window_days"])
+    active.sort(key=lambda r: (-r["score"], r["first_date"], r["pattern_type"], r["transaction_ids"]))
+    selected = tools.group_ranked(active, options)
     label = cache(_committee_label)
     focus_label = label(conn, options["focus_id"])
     output = []
-    for interest_score, row, shared, committee_ids, other_ids in ranked[: options["max_rows"]]:
+    for row in selected:
         a = label(conn, row.get("committee_a_id"), row.get("committee_a_name"))
-        b = label(conn, row.get("committee_b_id"), row.get("committee_b_name"))
-        other_labels = [label(conn, value) for value in other_ids]
-        penalty_context = _penalty_context(conn, committee_ids)
+        b = label(conn, row["committee_b_id"], row.get("committee_b_name"))
+        other_labels = [label(conn, value) for value in row["other_ids"]]
         explanation = _explanation(row, a, b, other_labels)
-        payload = {
-            "pattern_type": row["pattern_type"],
-            "first_date": row["first_date"],
-            "last_date": row["last_date"],
-            "committee_ids": ", ".join(committee_ids),
-            "transaction_ids": row["transaction_ids"],
-            "explanation": explanation,
-            "interest_score": interest_score,
-        }
-        finding_id, action = review_action_html(META["key"], payload)
-        output.append(
-            (
-                interest_score,
-                row["pattern_type"],
-                row["first_date"],
-                row["last_date"],
-                focus_label,
-                a,
-                b,
-                "; ".join(other_labels),
-                int(row["participant_count"]),
-                int(row["transaction_count"]),
-                f"{float(row['inbound_amount']):,.2f}" if row.get("inbound_amount") is not None else "",
-                f"{float(row['outbound_amount']):,.2f}" if row.get("outbound_amount") is not None else "",
-                f"{float(row['coverage_pct']):.1f}" if row.get("coverage_pct") is not None else "",
-                shared,
-                penalty_context,
-                row["transaction_ids"],
-                explanation,
-                finding_id,
-                action,
-            )
-        )
+        reason = f"{row['participant_count']} committees and {row['transaction_count']} payments."
+        if row["competing"]:
+            reason += f" Up to {row['competing']} other incoming candidates share an outgoing payment."
+        if row["shared"]:
+            reason += (" Uncommon overlapping name." if row["uncommon"]
+                       else " Frequently shared names receive no weight.")
+            reason += tools.role_context(people, row)
+        follow_up = "Check other receipts, balances, payment purposes and fundraising dates."
+        output.append((
+            row["score"], row["pattern_type"], row["first_date"], row["last_date"],
+            focus_label, a, b, "; ".join(other_labels), row["participant_count"],
+            row["transaction_count"],
+            f"{row['inbound_amount']:,.2f}" if row.get("inbound_amount") is not None else "",
+            f"{row['outbound_amount']:,.2f}" if row.get("outbound_amount") is not None else "",
+            f"{row['coverage_pct']:.1f}" if row.get("coverage_pct") is not None else "",
+            row["shared"], _penalty_context(conn, tools.split_ids(row["committee_ids"])),
+            row["transaction_ids"], explanation,
+            *tools.assessment_columns(META["key"], row, explanation, reason, follow_up),
+        ))
     return output
 
 
@@ -553,6 +412,7 @@ def _query(form) -> List[Tuple]:
     conn.row_factory = sqlite3.Row
     try:
         _ensure_schema(conn)
+        prepare_ledger(conn)
         raw: list[dict] = []
         selected = options["pattern_type"]
         if selected in {"all", "synchronized_equal"}:
@@ -561,7 +421,7 @@ def _query(form) -> List[Tuple]:
             raw.extend(_converging_bursts(conn, options))
         if selected in {"all", "pass_through"}:
             raw.extend(_pass_through(conn, options))
-        return filter_excluded_rows(_format(conn, raw, options))
+        return _format(conn, raw, options)
     finally:
         conn.close()
 

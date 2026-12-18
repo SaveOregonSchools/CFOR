@@ -137,6 +137,19 @@ def _initialize(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_finding_reviews_excluded "
         "ON finding_reviews(excluded, finding_id)"
     )
+    # Older builds clipped ID columns even though the saved payload contained
+    # the complete lists. Recover them at read time without rewriting reviews.
+    conn.execute("""
+        CREATE TEMP VIEW review_evidence AS
+        SELECT *,
+            CASE WHEN LENGTH(committee_ids) = 1000 AND json_valid(finding_json)
+                 THEN COALESCE(json_extract(finding_json, '$.committee_ids'), committee_ids)
+                 ELSE committee_ids END AS full_committee_ids,
+            CASE WHEN LENGTH(transaction_ids) = 4000 AND json_valid(finding_json)
+                 THEN COALESCE(json_extract(finding_json, '$.transaction_ids'), transaction_ids)
+                 ELSE transaction_ids END AS full_transaction_ids
+        FROM finding_reviews
+    """)
     conn.commit()
 
 
@@ -245,6 +258,11 @@ def save_finding_review(
                 investigation_name = excluded.investigation_name,
                 review_label = excluded.review_label,
                 notes = excluded.notes,
+                committee_ids = excluded.committee_ids,
+                transaction_ids = excluded.transaction_ids,
+                ai_summary = CASE WHEN finding_json = excluded.finding_json THEN ai_summary END,
+                ai_model = CASE WHEN finding_json = excluded.finding_json THEN ai_model END,
+                ai_generated_at = CASE WHEN finding_json = excluded.finding_json THEN ai_generated_at END,
                 finding_json = excluded.finding_json,
                 explanation = excluded.explanation,
                 interest_score = excluded.interest_score,
@@ -256,8 +274,8 @@ def save_finding_review(
                 str(payload.get("pattern_type", ""))[:120],
                 str(payload.get("first_date", ""))[:20],
                 str(payload.get("last_date", ""))[:20],
-                str(payload.get("committee_ids", ""))[:1000],
-                str(payload.get("transaction_ids", ""))[:4000],
+                str(payload.get("committee_ids", "")),
+                str(payload.get("transaction_ids", "")),
                 str(payload.get("explanation", ""))[:4000],
                 float(payload["interest_score"])
                 if payload.get("interest_score") not in (None, "")
@@ -359,7 +377,7 @@ def store_ai_summary(finding_id: str, summary: str, model: str) -> None:
 def get_finding(finding_id: str) -> sqlite3.Row | None:
     with review_connection() as conn:
         return conn.execute(
-            "SELECT * FROM finding_reviews WHERE finding_id = ?", (finding_id,)
+            "SELECT * FROM review_evidence WHERE finding_id = ?", (finding_id,)
         ).fetchone()
 
 
@@ -379,7 +397,7 @@ def findings_for_investigation(key: str) -> list[sqlite3.Row]:
             return []
         return conn.execute(
             """
-            SELECT * FROM finding_reviews
+            SELECT * FROM review_evidence
             WHERE investigation_name = ?
             ORDER BY excluded, updated_at DESC, finding_id
             """,
@@ -422,12 +440,13 @@ def feedback_summary() -> list[sqlite3.Row]:
             """
             SELECT
                 pattern_type,
-                COUNT(*) AS reviewed_count,
+                SUM(review_label <> 'unreviewed') AS reviewed_count,
                 SUM(review_label IN ('interesting', 'follow_up')) AS useful_count,
                 SUM(review_label = 'explained') AS explained_count,
                 SUM(review_label = 'false_positive') AS false_positive_count,
                 SUM(excluded = 1) AS excluded_count,
-                ROUND(100.0 * SUM(review_label = 'false_positive') / COUNT(*), 1)
+                ROUND(100.0 * SUM(review_label = 'false_positive')
+                      / NULLIF(SUM(review_label <> 'unreviewed'), 0), 1)
                     AS false_positive_pct
             FROM finding_reviews
             WHERE review_label <> 'unreviewed' OR excluded = 1
@@ -437,20 +456,33 @@ def feedback_summary() -> list[sqlite3.Row]:
         ).fetchall()
 
 
+def all_excluded_ids(source_module: str) -> set[str]:
+    """Load once before a detector ranks, groups or caps its candidates."""
+    with review_connection() as conn:
+        return {
+            row[0] for row in conn.execute(
+                "SELECT finding_id FROM finding_reviews WHERE excluded=1 AND source_module=?",
+                (source_module,),
+            )
+        }
+
+
 def excluded_finding_ids(finding_ids: Iterable[str]) -> set[str]:
     values = sorted({value for value in finding_ids if value})
     if not values:
         return set()
-    placeholders = ",".join("?" for _ in values)
+    excluded = set()
     with review_connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT finding_id FROM finding_reviews
-            WHERE excluded = 1 AND finding_id IN ({placeholders})
-            """,
-            values,
-        ).fetchall()
-    return {row[0] for row in rows}
+        for start in range(0, len(values), 900):
+            batch = values[start:start + 900]
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"SELECT finding_id FROM finding_reviews "
+                f"WHERE excluded = 1 AND finding_id IN ({placeholders})",
+                batch,
+            )
+            excluded.update(row[0] for row in rows)
+    return excluded
 
 
 def filter_excluded_rows(rows: list[tuple], finding_id_index: int = -2) -> list[tuple]:

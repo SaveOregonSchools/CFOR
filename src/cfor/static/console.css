@@ -347,7 +347,17 @@ textarea { display: block; width: 100%; min-width: 0 !important; resize: vertica
 .sql-heading form { margin-left: auto; }
 .model-options { display: flex; gap: 16px; }
 .fields:has([name=sql_mode][value=manual]:checked) :is(.generate-fields, .scope),
+.fields:has([name=sql_mode][value=research]:checked) :is(.manual-fields, .advanced-fields),
+.fields:not(:has([name=sql_mode][value=research]:checked)) .research-fields,
+.fields:not(:has([name=sql_mode][value=generate]:checked)) .generate-only,
 .fields:has([name=sql_mode][value=generate]:checked) .manual-fields { display: none; }
+.research-answer { padding: 15px 18px; background: #e6f6f3; border-left: 4px solid var(--primary); border-radius: 8px; }
+.research-answer > div { flex: 1 1 460px; min-width: 0; overflow-wrap: anywhere; }
+.research-answer h2 { font-size: 16px; }
+.research-answer p { margin: 5px 0 0; }
+.research-fields button[name=example] { text-align: left; white-space: normal; font-size: 13px; }
+#cancel-ask { margin-left: 12px; }
+#cancel-ask:enabled { cursor: pointer; opacity: 1; }
 .sql-box, .ai-brief {
   white-space: pre-wrap;
   border: 1px solid var(--border);
@@ -370,6 +380,31 @@ tbody tr:hover td { background: #edfafc; }
 .review-form label { display: grid; gap: 2px; }
 .review-form :is(input, select) { width: 100%; }
 .review-form button { min-height: 32px; }
+.column-toggle { display: inline-flex; align-items: center; margin-bottom: 12px; font-size: 14px; gap: 6px; }
+.leads .lead-summary { display: none; }
+.results:not(:has(#full-columns:checked)) .leads table { width: 100%; table-layout: fixed; }
+.results:not(:has(#full-columns:checked)) .leads :is(td, th):not(.lead-summary) { display: none; }
+.results:not(:has(#full-columns:checked)) .leads .lead-summary { display: table-cell; white-space: normal; }
+.leads td.lead-summary { padding: 18px 20px; font-size: 14px; }
+.lead-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.lead-title strong { font-size: 16px; }
+.lead-score { color: var(--primary-dark); font-weight: 750; font-size: 19px; font-variant-numeric: tabular-nums; }
+.lead-score small { color: var(--muted); font-size: 12px; font-weight: 500; }
+.lead-queue { background: #e5f5ef; color: #116449; font-weight: 600; font-size: 12px; border-radius: 5px; padding: 3px 8px; }
+.lead-queue[data-queue="Possible reporting explanations"] { background: #fff1d6; color: #775200; }
+.lead-queue[data-queue="Insufficient information"] { background: #e9edf3; color: #455970; }
+.lead-period { color: var(--muted); margin-left: auto; font-size: 13px; }
+.lead-guide, .lead-review { display: grid; gap: 12px 24px; grid-template-columns: 1.3fr 1fr 1fr; }
+.leads dt { color: var(--muted); font-size: 12px; font-weight: 700; }
+.leads dd { margin: 3px 0 0; }
+.leads summary { color: var(--primary-dark); }
+.lead-review { grid-template-columns: minmax(0, 1fr) minmax(250px, 35%); margin-top: 12px; }
+.lead-review dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; align-content: start; margin: 0; }
+.lead-review .review-form { min-width: 0; }
+@media (max-width: 700px) {
+  .lead-guide, .lead-review, .lead-review dl { grid-template-columns: minmax(0, 1fr); }
+  .lead-period { margin-left: 0; }
+}
 @media (min-width: 1080px) {
   [data-module="transactions_search"] .fields > .row:not(.scope) {
     display: grid !important;

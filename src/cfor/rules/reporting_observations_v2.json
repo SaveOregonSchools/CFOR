@@ -1,0 +1,44 @@
+{
+  "ruleset_id": "oregon-reporting-observations",
+  "version": "2026.12-v2",
+  "effective_as_of": "2026-12-18",
+  "legal_conclusion": false,
+  "disclaimer": "These rules identify database observations for human review. They do not determine whether Oregon law was violated, whether a filing was excused, or whether a penalty should apply.",
+  "rules": [
+    {
+      "rule_id": "recorded_filing_after_due_date",
+      "name": "Recorded filing date after recorded due date",
+      "observation_level": "transaction",
+      "default_severity": "review",
+      "description": "Compare the original report's recorded filing and due dates. The targeted timing search separately labels versions with an unverified original."
+    },
+    {
+      "rule_id": "bulk_late_filing_cluster",
+      "name": "Cluster of transactions filed after due date",
+      "observation_level": "filing-day cluster",
+      "default_severity": "review",
+      "description": "Multiple transactions for one filer share an original filing date and were recorded after their individual due dates."
+    },
+    {
+      "rule_id": "material_transaction_version_change",
+      "name": "Material change within a transaction version chain",
+      "observation_level": "transaction version",
+      "default_severity": "review",
+      "description": "Compare the current amendment with its complete original for changes to amount, counterparty, subtype or effective date."
+    },
+    {
+      "rule_id": "penalty_status_needs_attention",
+      "name": "Penalty case with an open attention status",
+      "observation_level": "penalty case",
+      "default_severity": "attention",
+      "description": "Oregon's penalty dataset lists the case as Final Order Issued - Penalty Assessed or Referred to Collections."
+    },
+    {
+      "rule_id": "amended_committee_or_purpose",
+      "name": "Revised committee ID or purpose code",
+      "observation_level": "linked amendment",
+      "default_severity": "review",
+      "description": "Compare a current amendment with its explicitly linked complete predecessor in the same filer and transaction chain. Both compared values must be populated."
+    }
+  ]
+}

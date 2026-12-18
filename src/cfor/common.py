@@ -19,10 +19,14 @@ def current_db_path() -> str:
     return str(DB_PATH)
 
 
+class ReadOnlyConnection(sqlite3.Connection):
+    """CFOR's immutable, URI-enabled connection. See cash_ledger.prepare_ledger."""
+
+
 def connect_ro() -> sqlite3.Connection:
     # Open read-only; immutable avoids file locks and is faster if the file is not changing.
     uri = f"{DB_PATH.resolve().as_uri()}?mode=ro&immutable=1"
-    conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+    conn = sqlite3.connect(uri, uri=True, check_same_thread=False, factory=ReadOnlyConnection)
 
     # Return tuples by default so CSV export stays simple.
     try:

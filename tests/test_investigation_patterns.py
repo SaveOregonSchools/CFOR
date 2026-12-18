@@ -143,7 +143,8 @@ def test_return_flow_detector_is_explainable(investigation_db) -> None:
     assert rows[0][12] == "Shared Person"
     assert rows[0][13] == 2
     assert rows[0][14] == "100, 101, 102, 103"
-    assert "later moved back" in rows[0][15]
+    assert "Committee B (2) to Committee A (1) ($900.00)" in rows[0][15]
+    assert "Separate payments" in rows[0][15]
 
 
 def test_excluding_exact_finding_suppresses_repeat(investigation_db) -> None:

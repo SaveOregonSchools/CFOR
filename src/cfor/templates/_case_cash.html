@@ -1,0 +1,29 @@
+{% macro value(amount) -%}
+  {%- if amount is not none -%}${{ "{:,.2f}".format(amount) }}{%- else -%}—{%- endif -%}
+{%- endmacro %}
+{% for warning in case.warnings %}<p class="report-note">{{ warning }}</p>{% endfor %}
+{% if case.cash_groups %}
+<section class="panel">
+  <h3>Committee cash reports</h3>
+  <div class="stats-row">
+    <div class="stat-card"><b>{{ value(case.sent_total) }}</b><span>reported by senders</span></div>
+    <div class="stat-card"><b>{{ value(case.received_total) }}</b><span>reported by recipients</span></div>
+    <div class="stat-card"><b>{{ value(case.total_amount) }}</b><span>paired once, including tentative matches</span></div>
+  </div>
+  <p class="hint">Each side can describe the same payment. Compare these totals separately.
+    A matched pair agrees on date and amount. Possible pairs differ in date.
+    Combined groups compare two reports with one equal total. Both are tentative.
+    Unresolved groups have no paired amount.</p>
+  <div class="table-scroll" tabindex="0"><table>
+    <thead><tr><th>Dates</th><th>From ID</th><th>To ID</th><th>Sent</th><th>Received</th>
+      <th>Paired once</th><th>Comparison</th><th>Report IDs</th></tr></thead>
+    <tbody>{% for group in case.cash_groups %}<tr>
+      <td>{{ group.first_date }}{% if group.first_date != group.last_date %} to {{ group.last_date }}{% endif %}</td>
+      <td>{{ group.source_id }}</td><td>{{ group.target_id }}</td>
+      <td>{{ value(group.source_total) }}</td><td>{{ value(group.target_total) }}</td>
+      <td>{{ value(group.amount) }}</td><td>{{ group.match_status | replace('_', ' ') }}</td>
+      <td>{{ group.evidence_ids }}{% if group.other_ids %}<br>Outside case · {{ group.other_ids }}{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}

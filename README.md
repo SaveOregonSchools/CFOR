@@ -105,8 +105,9 @@ names for that ID.
 
 **Preview rows** controls how many rows appear in the browser, up to 10,000.
 **Export CSV** uses the module's full result, including its filters and maximum
-row setting. A smaller preview does not reduce that export. For a successful
-Ask Database query, the export revalidates and runs the displayed SQL.
+row setting. A smaller preview does not reduce that export. Ask Database
+exports the exact Research answer, or revalidates and runs the displayed SQL
+in either advanced mode.
 
 See [Performance measurements and limits](docs/console-performance.md) for
 the local comparison and verification details.
@@ -119,7 +120,15 @@ searches, and important interpretation limits. Help content is maintained in
 `src/cfor/module_help.py`, separately from query execution code, and is covered
 by a completeness test so a current module cannot silently lose its guide.
 
-## Optional local Ollama search
+## Ask Database and optional local Ollama search
+
+**Research** is the default. Try “Top 10 committees by cash contributions
+received in 2025” and then “Which of those had penalties?” with **Continue
+this search** selected. The follow-up uses the actual ranked filer IDs.
+Uncheck the box to start over. Example buttons always start fresh.
+Check the selected dates, subject, sources and filters in the results.
+The [research and investigation guide](docs/research-and-investigations.md)
+explains the available questions, matching rules and benchmark results.
 
 Copy `.env.example` to the ignored `.env` file and configure your local Ollama `/api/chat` endpoint(s) and model:
 
@@ -129,7 +138,15 @@ OLLAMA_MODEL=qwen3.5:9b
 OLLAMA_TIMEOUT=180
 ```
 
-Separate fallback endpoints with commas. The **Ask the Campaign Finance Database** module sends the schema guide, selected scope and question to the configured endpoint. Repair requests also include the SQL and error message. Query results stay local. Generated SQL is shown in the results and must pass CFOR's conservative validator. It requires one `SELECT`/`WITH` statement, approved tables and qualified columns, a numeric limit of 500 or fewer, no write/admin keywords, read-only SQLite access, and a 30-second execution cutoff. You can also paste SQL into manual validation mode without contacting Ollama.
+Separate fallback endpoints with commas. Research answers recognized questions
+locally and may send unfamiliar questions to Ollama for topic selection.
+**Generate SQL** sends the schema guide, scope and question. One model repair
+may include SQL and the error message. Ask results stay local. **Manual SQL**
+uses the sources named in your SQL without contacting Ollama. Both advanced
+modes validate a single read-only SELECT or WITH query, approved sources and
+columns, and a final numeric LIMIT from 1 to 500. Choose **Validate SQL without
+running it** to compile a draft. SQL execution has a 30-second cutoff within
+a 90-second search budget.
 
 The model schema is maintained in `src/cfor/ai/cfor_ai_schema.md` and is included
 fresh in every generation and model-repair request. CFOR additionally performs
@@ -208,8 +225,9 @@ tests against temporary databases. Never update an open immutable database in pl
 contributions using directed committee IDs and equal amounts to the cent.
 Choose an inclusive date range, an optional committee ID on either side, and
 a date window (default seven days; zero requires the same date). Results show
-both report IDs, dates, and amounts for uniquely reciprocal pairs, distinguish
-different-date candidates, and retain ambiguous or unmatched reports for review.
+all report IDs, dates and amounts for unique reciprocal pairs. A second pass
+compares two reports against one equal total in either direction. Different
+dates and combined amounts remain tentative. Competing assignments stay open.
 Counterparts and competing reports outside the selected range are considered
 within the matching window. Matching precedes result limits and status filters.
 
@@ -220,7 +238,11 @@ data, which does not independently verify historical PAC registration. A report
 not found is a data/search observation, not a conclusion about filing compliance.
 
 The Investigation Patterns module detects return flows, two-step committee
-paths, and three-committee cycles. The Committee Activity Patterns module adds
+paths, recurring paths on independent dates, and three-committee cycles.
+The three pattern modules use grouped cash reports. Each result shows its
+review queue, ranking reasons, evidence quality and next check. Expand a lead
+to inspect source records and save it, or choose **Show all result columns**.
+The Committee Activity Patterns module adds
 rapid outbound hub/spoke dispersal, repeated-amount bursts to multiple
 committees, and year-over-year transfer activity shifts. Cross-Committee
 Coordination Patterns adds synchronized equal-amount transfers, converging
@@ -230,10 +252,10 @@ counterparties, corroborating reports, and shared transaction-attestation or
 Statement of Organization names.
 
 Reporting & Compliance Review applies the versioned observational ruleset in
-`src/cfor/rules/reporting_observations_v1.json` to recorded filing delays,
-late-filing clusters, rare transaction-version changes, and selected penalty
-statuses. The ruleset is deliberately versioned and descriptive: it does not
-encode or claim Oregon legal deadlines, excuses, liability, or violations.
+`src/cfor/rules/reporting_observations_v2.json` to original filing dates,
+bulk clusters, material changes from the original, revisions to the committee
+ID or purpose code since the linked prior filing, and selected penalty cases.
+These are observations for follow-up. The rules do not decide legal compliance.
 
 ### Oregon Law Review
 

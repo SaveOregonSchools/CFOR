@@ -1,0 +1,27 @@
+{% set queue = row[headers.index("review_queue")] %}
+{% set alternatives = row[headers.index("other_candidates")] %}
+<td class="lead-summary">
+  <div class="lead-title">
+    <span class="lead-score" aria-label="Interest score">{{ row[0] }}<small> / 100</small></span>
+    <strong>{{ row[1] }}</strong>
+    <span class="lead-queue" data-queue="{{ queue }}">{{ queue }}</span>
+    <span class="lead-period">{{ row[2] }}{% if row[2] != row[3] %} through {{ row[3] }}{% endif %}</span>
+  </div>
+  <p>{{ row[headers.index("explanation")] }}</p>
+  <dl class="lead-guide">
+    <div><dt>Why it ranked</dt><dd>{{ row[headers.index("ranking_reason")] }}</dd></div>
+    <div><dt>Evidence quality</dt><dd>{{ row[headers.index("evidence_quality")] }}</dd></div>
+    <div><dt>Next check</dt><dd>{{ row[headers.index("next_check")] }}</dd></div>
+  </dl>
+  <details class="lead-records"><summary>Inspect source records and save{% if alternatives %} · {{ alternatives }} overlapping candidate{{ 's' if alternatives != 1 else '' }}{% endif %}</summary>
+    <div class="lead-review">
+      <dl>{% for h in headers[4:headers.index('explanation')] %}
+        {% if row[loop.index0 + 4] not in ('', none) %}<div><dt>{{ h | replace('_', ' ') | capitalize }}</dt><dd>{{ row[loop.index0 + 4] }}</dd></div>{% endif %}
+      {% endfor %}
+      {% if 'penalty_context' in headers[headers.index('explanation'):] and row[headers.index('penalty_context')] %}
+        <div><dt>Penalty context</dt><dd>{{ row[headers.index('penalty_context')] }}</dd></div>
+      {% endif %}</dl>
+      <div>{{ row[headers.index("review_action")] | safe }}</div>
+    </div>
+  </details>
+</td>

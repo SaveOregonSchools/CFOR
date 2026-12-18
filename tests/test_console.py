@@ -130,7 +130,7 @@ def test_ask_export_uses_displayed_sql_and_validation_with_no_second_generation(
         return "ok", sql
 
     monkeypatch.setattr(ask_database, "_generate", generate)
-    form = {"qkey": "ask_database", "question": "Show dates", "model": "test"}
+    form = {"qkey": "ask_database", "sql_mode": "generate", "question": "Show dates", "model": "test"}
     preview = client.post("/query/ask_database", data=form)
     assert f'name="manual_sql" value="{sql}"'.encode() in preview.data
     manual = {"qkey": "ask_database", "sql_mode": "manual", "manual_sql": sql}

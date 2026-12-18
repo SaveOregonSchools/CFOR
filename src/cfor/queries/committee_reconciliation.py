@@ -2,31 +2,32 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from contextlib import closing
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
-import sqlite3
+from heapq import nsmallest
 
+from cfor.cash_ledger import groups
 from cfor.common import connect_ro, html_escape
 
 
 META = {
     "key": "committee_reconciliation",
     "name": "Committee Transaction Reconciliation",
-    "description": "Compare committee cash expenditures with recipient contributions; see both reports, unmatched reports, and ambiguous candidates.",
+    "description": "Compare committee cash expenditures with recipient contributions, including split payments, combined receipts and competing reports.",
 }
 HEADERS = [
     "match_status", "sender_id", "sender", "recipient_id", "recipient",
     "expenditure_transaction_id", "expenditure_date", "expenditure_amount",
     "contribution_transaction_id", "contribution_date", "contribution_amount",
     "date_difference_days", "candidate_count", "candidate_transaction_ids", "explanation",
+    "expenditure_parts", "contribution_parts",
 ]
 META["headers"] = HEADERS
 STATUSES = {
     "all": "All results",
     "matched": "Both sides found (same date)",
     "possible": "Possible match (different dates)",
+    "combined": "Possible combined report (two to one)",
     "unmatched": "Opposite report not found",
     "ambiguous": "Multiple possible pairings",
     "cannot_evaluate": "Committee not found in filer data",
@@ -53,7 +54,8 @@ def render_fields(form):
     <p class="hint">Cash Expenditure / Cash Contribution only, with explicit committee IDs.
     At least one report must fall within the inclusive date range; the opposite report may
     fall outside it within the chosen day window. Amounts must agree to the cent.
-    Different dates are possible matches. Multiple candidates remain unresolved.</p>
+    A unique pair takes priority. Two reports may explain one payment on the other side.
+    Combined totals and differing dates need review. Competing candidates remain unresolved.</p>
     <p class="hint">Uses the current derived committee ledger. Missing IDs, undated or nonpositive
     amounts, and other transaction types are outside this check. Presence in filer data
     does not establish PAC type or registration on the transaction date.
@@ -87,110 +89,77 @@ def _options(form):
     return start, end, tolerance, limit, committee, status
 
 
-def _load_reports(conn, start, end, tolerance, committee):
-    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
-    if not {"committee_money_edges", "filers"} <= names:
-        raise RuntimeError("Committee ledger or filer data is unavailable. Run scripts/build_investigation_data.py after building the transaction database.")
-    # A candidate outside the requested dates can itself have a competing report
-    # another window away. Load two windows so boundary matches are not falsely unique.
-    lower = max(date.min.toordinal(), start.toordinal() - 2 * tolerance)
-    upper = min(date.max.toordinal(), end.toordinal() + 2 * tolerance)
-    params = [date.fromordinal(lower).isoformat(), date.fromordinal(upper).isoformat()]
-    clause = ""
-    if committee:
-        clause = "AND (source_committee_id = ? OR target_committee_id = ?)"
-        params.extend([committee, committee])
-    return [dict(r) for r in conn.execute(f"""
-        SELECT e.edge_id, e.transaction_id, e.transaction_date, e.amount, e.reporter_role,
-            e.source_committee_id, e.target_committee_id,
-            e.source_committee_name, e.target_committee_name,
-            EXISTS(SELECT 1 FROM filers f WHERE f.filer_id = e.source_committee_id)
-            AND EXISTS(SELECT 1 FROM filers f WHERE f.filer_id = e.target_committee_id)
-            AS known_filers
-        FROM committee_money_edges e
-        WHERE transaction_date BETWEEN ? AND ?
-          AND ((reporter_role = 'source' AND subtype = 'Cash Expenditure')
-            OR (reporter_role = 'target' AND subtype = 'Cash Contribution'))
-          {clause}
-        ORDER BY transaction_date, edge_id
-    """, params)]
-
-
-def _reconcile(reports, start, end, tolerance):
-    groups = defaultdict(list)
-    for r in reports:
-        r["day"] = date.fromisoformat(r["transaction_date"]).toordinal()
-        r["cents"] = Decimal(str(r["amount"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        r["key"] = (r["source_committee_id"], r["target_committee_id"], r["cents"])
-        groups[(*r["key"], r["reporter_role"])].append(r)
-    # _load_reports already orders by date and edge_id, including within each group.
-    days = {key: [r["day"] for r in group] for key, group in groups.items()}
-
-    def candidates(r):
-        role = "target" if r["reporter_role"] == "source" else "source"
-        key = (*r["key"], role)
-        dates = days.get(key, [])
-        lo = bisect_left(dates, r["day"] - tolerance)
-        hi = bisect_right(dates, r["day"] + tolerance)
-        return groups.get(key, [])[lo:hi]
-
-    seen = set()
-    for r in reports:
-        if not start.isoformat() <= r["transaction_date"] <= end.isoformat() or r["edge_id"] in seen:
-            continue
-        other = candidates(r)
-        pair = None
-        if not r["known_filers"]:
-            status = "cannot_evaluate"
-            explanation = "At least one committee ID is absent from the loaded filer data; Oregon committee coverage is unconfirmed."
-        elif not other:
-            status = "unmatched"
-            missing = "contribution" if r["reporter_role"] == "source" else "expenditure"
-            explanation = f"No corresponding cash {missing} found for these committee IDs and amount within {tolerance} days. Check coverage, IDs, amendments, dates, and amounts."
-        elif len(other) != 1 or len(candidates(other[0])) != 1:
-            status = "ambiguous"
-            explanation = "Multiple pairings are possible on one or both sides. No report has been automatically assigned or reused."
-        else:
-            pair = other[0]
-            seen.add(pair["edge_id"])
-            status = "matched" if pair["day"] == r["day"] else "possible"
-            explanation = "Unique reciprocal cash reports agree on committee IDs and amount. " + (
-                "Transaction dates also agree." if status == "matched" else "Transaction dates differ; verify that these describe the same transfer."
-            )
-            if not start.isoformat() <= pair["transaction_date"] <= end.isoformat():
-                explanation += " The counterpart is outside the selected date range."
-        seen.add(r["edge_id"])
-        source = r if r["reporter_role"] == "source" else pair
-        target = r if r["reporter_role"] == "target" else pair
-        def fields(report):
-            if report is None:
-                return ("", "", "")
-            return report["transaction_id"], report["transaction_date"], f'{report["cents"]:.2f}'
-        yield status, (
-            STATUSES[status], r["source_committee_id"], r["source_committee_name"],
-            r["target_committee_id"], r["target_committee_name"],
-            *fields(source), *fields(target),
-            abs(r["day"] - pair["day"]) if pair else "", len(other),
-            ", ".join(x["transaction_id"] for x in other), explanation,
+def _format(group, start, end, tolerance):
+    reports = group.reports
+    status = group.status
+    source = [r for r in reports if r.sender]
+    target = [r for r in reports if not r.sender]
+    record = reports[0].values
+    if status == "cannot_evaluate":
+        explanation = "At least one committee ID is absent from the loaded filer data."
+    elif status == "unmatched":
+        explanation = (
+            f"No matching opposite cash report or two-part combination within {tolerance} days. "
+            "Check coverage, identifiers, dates and amendments."
         )
+    elif status == "ambiguous":
+        explanation = (
+            "Several assignments are possible or another report has a competing claim. "
+            "Candidate IDs are examples. No assignment made."
+        )
+    elif status == "combined":
+        explanation = (
+            "Two expenditures equal one receipt." if len(source) == 2
+            else "Two receipts equal one expenditure."
+        ) + " Side amounts are totals. Verify the original reports and payment references before grouping."
+    elif status == "matched":
+        explanation = "Unique reciprocal reports agree on committee IDs, cash amount and date."
+    else:
+        explanation = "Unique reciprocal reports agree on committee IDs and amount. Verify the date difference."
+    if any(not start <= r.day <= end for r in reports):
+        explanation += " A counterpart is outside the selected date range."
+
+    def money(cents):
+        return f"{cents // 100}.{cents % 100:02d}"
+
+    def fields(side):
+        if not side:
+            return "", "", ""
+        return (", ".join(r.tid for r in side), ", ".join(r.iso for r in side),
+                money(sum(r.cents for r in side)))
+
+    def parts(side):
+        return ", ".join(money(r.cents) for r in side) if len(side) > 1 else ""
+
+    candidates = group.alternatives or tuple(r.tid for r in reports[1:])
+    return (
+        STATUSES[status], record[6], record[8], record[7], record[9],
+        *fields(source), *fields(target),
+        reports[-1].day - reports[0].day if len(reports) > 1 else "",
+        len(candidates), ", ".join(candidates), explanation, parts(source), parts(target),
+    )
 
 
 def _iter_rows(form, preview_limit=None):
     start, end, tolerance, limit, committee, status = _options(form)
-    conn = connect_ro()
-    try:
-        conn.row_factory = sqlite3.Row
-        reports = _load_reports(conn, start, end, tolerance, committee)
-    finally:
-        conn.close()
-    # Build the complete candidate set before limiting any matched results.
-    remaining = min(limit, preview_limit) if preview_limit is not None else limit
-    for result_status, row in _reconcile(reports, start, end, tolerance):
-        if status == "all" or status == result_status:
-            yield row
-            remaining -= 1
-            if not remaining:
-                break
+    lo, hi = start.toordinal(), end.toordinal()
+    if preview_limit is not None:
+        limit = min(limit, preview_limit)
+
+    def eligible(conn):
+        for group in groups(conn, tolerance, start=start, end=end, committee=committee):
+            if status != "all" and status != group.status:
+                continue
+            for r in group.reports:
+                if lo <= r.day <= hi:
+                    yield (r.day, r.edge), group
+                    break
+
+    # Retain only the requested chronological prefix after evaluating rivals.
+    with closing(connect_ro()) as conn:
+        selected = nsmallest(limit, eligible(conn), key=lambda item: item[0])
+    for _, group in selected:
+        yield _format(group, lo, hi, tolerance)
 
 
 def _query(form):

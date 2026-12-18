@@ -1,19 +1,25 @@
-"""Guarded natural-language-to-SQL search using a local Ollama server."""
+"""Research with fixed, evidence-aware queries and an optional guarded SQL mode."""
 
 from __future__ import annotations
 
+from contextlib import closing
+from queue import Empty, Queue
+from secrets import token_urlsafe
+from threading import Thread
 import json
 import os
 import re
 import sqlite3
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Iterable, List, Tuple
 
 from flask import g, has_request_context
 
+from cfor.queries import _ask_runs as runs
+from cfor.queries._ask_plan import EXAMPLES, TOPICS, PROMPT
+from cfor.queries._ask_research import research
 from cfor.common import (
     PROJECT_ROOT,
     connect_ro,
@@ -40,10 +46,7 @@ _load_local_env()
 META = {
     "key": "ask_database",
     "name": "Ask the Campaign Finance Database",
-    "description": (
-        "Ask a plain-English question, inspect the generated SQL, and run a "
-        "strictly validated read-only preview through your local Ollama model."
-    ),
+    "description": "Ask about reported finances and inspect the sources and filters behind each answer.",
     "supports_record_scope": True,
 }
 
@@ -225,37 +228,72 @@ AGGREGATE_FUNCTIONS = {
 }
 
 
+def cancel(job):
+    return runs.cancel(job)
+
+
 def render_fields(form) -> str:
     f = form or {}
-    mode = f.get("sql_mode", "generate")
+    runs.owner()
+    mode = f.get("sql_mode", "research")
     model = (f.get("model") or OLLAMA_MODEL).strip()
     generate_only = f.get("generate_only") in {True, "true", "on", "1"}
+    question = f.get("question", "")
+    token = f.get("_ask_run") or (f.get("context") if f.get("continue") else None)
+    context = ""
+    if token:
+        try:
+            previous = runs.lookup(token)
+        except ValueError:
+            pass
+        else:
+            if f.get("_ask_run"):
+                question = ""
+            context = f"""
+            <div class="research-fields scope">
+              <label><input type="checkbox" name="continue" value="1" checked> Continue this search</label>
+              <input type="hidden" name="context" value="{html_escape(token)}">
+              <div class="hint">{html_escape(previous.question)}<br>
+                {html_escape(previous.summary)}<br>
+                Try “What about 2024?” or “Which of those had penalties?”.
+                Uncheck to start over. Examples start fresh.</div>
+            </div>"""
+    examples = "".join(
+        f'<button type="submit" class="secondary" name="example" value="{html_escape(q)}">{html_escape(q)}</button>'
+        for q in EXAMPLES
+    )
     return f"""
-    <div class="row" style="display:flex; gap:20px; align-items:center; flex-wrap:wrap;">
-      <label><input type="radio" name="sql_mode" value="generate" {'checked' if mode != 'manual' else ''}> <b>Ask a question / generate SQL</b></label>
-      <label><input type="radio" name="sql_mode" value="manual" {'checked' if mode == 'manual' else ''}> <b>Validate existing SQL</b></label>
+    <input type="hidden" name="job" value="{token_urlsafe(18)}">
+    <div class="row toolbar">
+      <label><input type="radio" name="sql_mode" value="research" {'checked' if mode == 'research' else ''}> Research</label>
+      <label><input type="radio" name="sql_mode" value="generate" {'checked' if mode == 'generate' else ''}> Generate SQL</label>
+      <label><input type="radio" name="sql_mode" value="manual" {'checked' if mode == 'manual' else ''}> Manual SQL</label>
     </div>
+    {context}
     <div class="row generate-fields">
-      <label for="question"><b>Campaign-finance question</b></label><br>
-      <textarea id="question" name="question" rows="5" placeholder="Example: Which committees sent the same amount to at least five other committees during 2025?">{html_escape(f.get('question', ''))}</textarea>
+      <label for="question">Campaign-finance question</label><br>
+      <textarea id="question" name="question" rows="3" maxlength="1200" placeholder="Top 10 filers by cash contributions in 2025">{html_escape(question)}</textarea>
+    </div>
+    <div class="research-fields">
+      <div class="toolbar">{examples}</div>
+      <p class="hint">Use a filer ID or a quoted committee name. Research uses local queries.
+        For unfamiliar phrasing, the configured model receives the question to suggest a topic.
+        Answers contain up to 500 rows and expire after 30 minutes.</p>
     </div>
     <div class="row manual-fields">
-      <label for="manual_sql"><b>Existing SQLite SELECT/WITH query</b></label><br>
-      <textarea id="manual_sql" name="manual_sql" rows="8" placeholder="Include a numeric LIMIT of 500 or fewer.">{html_escape(f.get('manual_sql', ''))}</textarea>
+      <label for="manual_sql">Existing SQLite SELECT/WITH query</label><br>
+      <textarea id="manual_sql" name="manual_sql" rows="6" maxlength="32000" placeholder="End with LIMIT 500 or fewer.">{html_escape(f.get('manual_sql', ''))}</textarea>
     </div>
     <div class="row generate-fields model-options">
       <label>Ollama model<br><input name="model" value="{html_escape(model)}" style="width:220px;"></label>
-      <label><input type="checkbox" name="generate_only" {'checked' if generate_only else ''}> Generate SQL without running it</label>
     </div>
-    <p class="hint generate-fields">
-      Ollama receives the schema guide, record scope and question. Repair
-      requests also include SQL and error details. Query results stay local.
-    </p>
-    <p class="hint manual-fields">Manual SQL uses the tables named in the query. No question is sent to Ollama.</p>
-    <p class="hint">CFOR accepts only one SELECT/WITH
-      statement using approved tables, requires LIMIT 500 or fewer, opens SQLite
-      read-only, and interrupts long-running execution.
-    </p>
+    <div class="advanced-fields">
+      <label><input type="checkbox" name="generate_only" {'checked' if generate_only else ''}> Validate SQL without running it</label>
+      <p class="hint generate-fields">Ollama receives the question, schema and record scope. One repair may include SQL and error details.
+        Verify the filters before relying on model-generated results.</p>
+      <p class="hint manual-fields">Manual SQL uses the tables named in the query. No question is sent to Ollama.</p>
+      <p class="hint">End a single approved read-only query with a numeric LIMIT of 1 to 500.</p>
+    </div>
     """
 
 
@@ -679,9 +717,10 @@ def _validate_sql(sql: str) -> Tuple[bool, str]:
         )
 
     limit_matches = re.findall(r"\bLIMIT\s+(\d+)\b", code_only, re.IGNORECASE)
-    if not limit_matches:
-        return False, "SQL must include a numeric LIMIT of 500 or fewer."
-    if any(not 1 <= int(value) <= 500 for value in limit_matches):
+    if not re.search(r"\blimit\s+[0-9]{1,3}(?:\s+offset\s+[0-9]{1,9})?\s*;?\s*$",
+                     _mask_sql_literals(sql), re.IGNORECASE):
+        return False, "End the outer query with a numeric LIMIT of 1 to 500."
+    if any(len(value) > 3 or not 1 <= int(value) <= 500 for value in limit_matches):
         return False, "Every numeric LIMIT must be between 1 and 500."
 
     ctes = _cte_names(cleaned)
@@ -759,46 +798,71 @@ def _extract_content(data: dict) -> str:
     return ""
 
 
-def _call_messages(messages: list[dict], model: str) -> Tuple[str, str]:
-    payload = json.dumps(
-        {
-            "model": model,
-            "messages": messages,
-            "stream": False,
-            # Thinking-capable Qwen models can otherwise spend the entire
-            # prediction budget in message.thinking and return empty content.
-            "think": False,
-            "keep_alive": "30m",
-            "options": {
-                "temperature": 0.1,
-                "top_p": 0.9,
-                "num_ctx": 8192,
-                "num_predict": 1200,
-            },
+def _call_messages(messages: list[dict], model: str, *, topics=()) -> Tuple[str, str]:
+    # Evidence briefs share this transport but retain a separate prose budget.
+    narrative = not topics and not runs.in_search()
+    options = {"temperature": 0.1 if narrative else 0, "num_ctx": 8192,
+               "num_predict": 80 if topics else 1200}
+    if narrative:
+        options["top_p"] = 0.9
+    body = {"model": model, "messages": messages, "stream": False,
+            "think": False, "keep_alive": "30m", "options": options}
+    if topics:
+        body["format"] = {
+            "type": "object", "properties": {"topic": {"type": "string", "enum": list(topics)}},
+            "required": ["topic"], "additionalProperties": False,
         }
-    ).encode("utf-8")
+    payload = json.dumps(body).encode("utf-8")
     errors = []
     for endpoint in OLLAMA_ENDPOINTS:
-        request = urllib.request.Request(
-            endpoint,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=OLLAMA_TIMEOUT) as response:
-                data = json.loads(response.read().decode("utf-8", errors="replace"))
-            content = _extract_content(data)
-            if content:
-                return "ok", _clean_sql(content)
-            errors.append(f"{endpoint}: empty model response")
-        except urllib.error.URLError as exc:
-            errors.append(f"{endpoint}: {exc}")
-        except TimeoutError as exc:
-            errors.append(f"{endpoint}: timeout: {exc}")
-        except Exception as exc:
-            errors.append(f"{endpoint}: {type(exc).__name__}: {exc}")
+        timeout = runs.remaining(OLLAMA_TIMEOUT if narrative else min(45, OLLAMA_TIMEOUT))
+        result = Queue(maxsize=1)
+
+        def send(url=endpoint, out=result, seconds=timeout):
+            try:
+                request = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=seconds) as response:
+                    data = json.loads(response.read().decode("utf-8", errors="replace"))
+                out.put((_extract_content(data), "empty model response"))
+            except Exception as exc:
+                # A malformed or truncated response must also wake the waiter.
+                out.put(("", str(exc)))
+
+        if narrative:
+            send()
+        else:
+            # A cancelled network request may finish remotely. Only this caller
+            # can read SQL or publish an answer, and it checks the shared budget.
+            worker = Thread(target=send, daemon=True)
+            worker.start()
+        while True:
+            runs.check()
+            try:
+                content, reason = result.get(timeout=0.1)
+                break
+            except Empty:
+                if narrative or not worker.is_alive() and result.empty():
+                    content, reason = "", "incomplete response"
+                    break
+        if content:
+            return "ok", content if topics or narrative else _clean_sql(content)
+        errors.append(f"{endpoint}: {reason}")
     return "error", "Could not get a usable response from Ollama.\n" + "\n".join(errors)
+
+
+def _infer_topic(question, model):
+    status, raw = _call_messages([{"role": "system", "content": PROMPT},
+                                  {"role": "user", "content": question}], model, topics=tuple(TOPICS))
+    if status != "ok":
+        raise ValueError("The model could not suggest a topic. Try a Research example or Manual SQL.")
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return "clarify"
+    if (not isinstance(value, dict) or set(value) != {"topic"}
+            or not isinstance(value["topic"], str) or value["topic"] not in TOPICS):
+        return "clarify"
+    return value["topic"]
 
 
 def _transaction_scope_instruction(record_scope: str) -> str:
@@ -811,6 +875,27 @@ def _transaction_scope_instruction(record_scope: str) -> str:
     )
 
 
+def _money_instruction(question):
+    if re.search(r"\bgross receipts?\b", question, re.I):
+        return "Gross receipts use transaction_direction = 'money_in' with no contribution subtype restriction."
+    if re.search(r"\bwaived\b", question, re.I) and re.search(r"\bpenalt", question, re.I):
+        return ("For waived cases use status = 'Case Closed - Penalty Waived/Mitigation'. "
+                "Filter dates on final_order_date, and include case_number.")
+    if re.search(r"\bcash expenditures?\b", question, re.I):
+        return ("Filter WHERE subtype = 'Cash Expenditure'. Apply per-payment thresholds to "
+                "amount_num before grouping. Use ISO date strings without integer casts. "
+                "For totals by payee, group by contributor_payee and order by SUM(amount_num) DESC.")
+    if not re.search(r"\b(?:contributions?|donors?|donations?)\b", question, re.I):
+        return ""
+    cash = bool(re.search(r"\bcash\b", question, re.I))
+    inkind = bool(re.search(r"\bin[- ]kind\b", question, re.I))
+    if cash != inkind:
+        subtype = "Cash Contribution" if cash else "In-Kind Contribution"
+        return f"For this question filter WHERE subtype = '{subtype}' only. Do not combine other subtypes."
+    return ("Use WHERE subtype IN ('Cash Contribution', 'In-Kind Contribution') for all contributions. "
+            "Rank donors by SUM(amount_num) DESC grouped by contributor_payee.")
+
+
 def _generate(
     question: str, model: str, record_scope: str = "default"
 ) -> Tuple[str, str]:
@@ -820,9 +905,13 @@ Convert the user's question into exactly one SQLite SELECT or WITH query.
 Return SQL only: no explanation, markdown, or backticks.
 Use only the schema guide. Always include a numeric LIMIT of 500 or fewer.
 {_transaction_scope_instruction(record_scope)}
-Prefer v_committee_money_edges for committee-to-committee movement so matching reports are not double-counted.
-When the user specifically asks for contributions, use Cash Contribution plus
-In-Kind Contribution rather than treating every money_in receipt as a contribution.
+Use committee_money_edges with reporter_role='target' for recipient-reported
+cash contributions or reporter_role='source' for sender-reported cash expenditures.
+Never total both reporting sides. Compare transfers in Research.
+Group by filer ID before attaching names. Do not join filers directly to transactions.
+Use inclusive ISO date bounds and preserve missing amounts as NULL.
+Use the exact filer IDs and years. For top N, order by the measure DESC and end with LIMIT N.
+{_money_instruction(question)}
 Whenever a result row directly identifies a filer or committee, select filer_id
 as the first result column alongside the name and include it in GROUP BY when needed.
 Use only table aliases that are declared in FROM or JOIN. The filers table uses
@@ -855,6 +944,8 @@ Repair one SQLite query for the CFOR database. Return SQL only, with no markdown
 or explanation. It must be a single SELECT/WITH statement using only the schema
 guide and must include LIMIT 500 or fewer.
 {_transaction_scope_instruction(record_scope)}
+{_money_instruction(question)}
+Use the requested IDs, dates and ranking size. For top N order by the measure DESC and end with LIMIT N.
 Use only table aliases declared in FROM or JOIN and re-check every selected
 column against the schema guide.
 Whenever rows identify filers or committees by name, include filer_id as the
@@ -882,47 +973,66 @@ Return only the complete repaired SQL.
     )
 
 
-def _run_sql(sql: str) -> Tuple[List[str], List[Tuple]]:
-    conn = connect_ro()
-    started = time.monotonic()
-    write_action_names = (
-        "SQLITE_INSERT", "SQLITE_UPDATE", "SQLITE_DELETE", "SQLITE_CREATE_INDEX",
-        "SQLITE_CREATE_TABLE", "SQLITE_CREATE_TEMP_INDEX",
-        "SQLITE_CREATE_TEMP_TABLE", "SQLITE_CREATE_TEMP_TRIGGER",
-        "SQLITE_CREATE_TEMP_VIEW", "SQLITE_CREATE_TRIGGER", "SQLITE_CREATE_VIEW",
-        "SQLITE_DROP_INDEX", "SQLITE_DROP_TABLE", "SQLITE_DROP_TEMP_INDEX",
-        "SQLITE_DROP_TEMP_TABLE", "SQLITE_DROP_TEMP_TRIGGER",
-        "SQLITE_DROP_TEMP_VIEW", "SQLITE_DROP_TRIGGER", "SQLITE_DROP_VIEW",
-        "SQLITE_ALTER_TABLE", "SQLITE_REINDEX", "SQLITE_ANALYZE",
-        "SQLITE_ATTACH", "SQLITE_DETACH",
-    )
-    write_actions = {
-        getattr(sqlite3, name)
-        for name in write_action_names
-        if hasattr(sqlite3, name)
-    }
+def _authorize(conn, sql, generated_scope):
+    """Allow direct reads by column and internal reads by trusted view dependency."""
+    allowed = APPROVED_TABLES.copy()
+    selected = transaction_source({"record_scope": generated_scope})
+    if generated_scope is not None:
+        allowed.difference_update(TRANSACTION_RELATIONS - {selected})
+        if generated_scope != "all":
+            allowed.discard("transactions_raw")
+        if generated_scope != "default":
+            allowed.difference_update({"committee_money_edges", "v_committee_money_edges", "filers", "entities"})
+        allowed.discard("v_committee_money_edges")
 
-    def authorize(action, arg1, arg2, database_name, trigger_name):
-        if action in write_actions or action == sqlite3.SQLITE_PRAGMA:
-            return sqlite3.SQLITE_DENY
-        if action == sqlite3.SQLITE_READ:
-            table = (arg1 or "").lower()
-            if table not in APPROVED_TABLES:
-                return sqlite3.SQLITE_DENY
+    tables = {table for table, _ in _table_refs(_strip_comments(sql))}
+    if generated_scope is not None:
+        forbidden = (tables & APPROVED_TABLES) - allowed
+        if forbidden:
+            raise ValueError(f"Use only {selected} for transaction records. Unsupported source: {', '.join(sorted(forbidden))}.")
+        if ("filers" in tables and len(tables & APPROVED_TABLES) > 1 and
+                re.search(r"\bjoin\s+filers\b|\bfrom\s+filers\b.*\bjoin\b", _mask_sql_literals(sql), re.I | re.S)
+                and conn.execute("SELECT 1 FROM filers GROUP BY filer_id HAVING COUNT(*) > 1 LIMIT 1").fetchone()):
+            raise ValueError("A filer ID may have multiple names. Group transactions by filer_id without joining filers.")
+
+    dependencies = set()
+
+    def observe(action, table, column, schema, source):
+        if action == sqlite3.SQLITE_READ and source:
+            dependencies.add((table, column, schema, source))
         return sqlite3.SQLITE_OK
 
-    conn.set_progress_handler(
-        lambda: 1 if time.monotonic() - started > 30 else 0,
-        10_000,
-    )
-    try:
+    views = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'")}
+    conn.set_authorizer(observe)
+    for table in views & allowed & tables:
+        conn.execute(f'SELECT * FROM "{table}" LIMIT 0')
+
+    def authorize(action, table, column, schema, source):
+        if action == sqlite3.SQLITE_SELECT:
+            return sqlite3.SQLITE_OK
+        if action == sqlite3.SQLITE_FUNCTION and (column or "").lower() not in FORBIDDEN_FUNCTIONS | {"shell", "edit"}:
+            return sqlite3.SQLITE_OK
+        if action == sqlite3.SQLITE_READ:
+            if (table, column, schema, source) in dependencies:
+                return sqlite3.SQLITE_OK
+            name = (table or "").lower()
+            if name in allowed and (not column or column.lower() in APPROVED_COLUMNS[name]):
+                return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    conn.set_authorizer(authorize)
+
+
+def _run_sql(sql, generated_scope=None, *, explain=False):
+    with closing(connect_ro()) as conn:
+        started = time.monotonic()
+        conn.set_progress_handler(lambda: runs.stopped() or time.monotonic() - started > 30, 10000)
         conn.execute("PRAGMA query_only = ON")
-        conn.set_authorizer(authorize)
-        cursor = conn.execute(sql)
-        headers = [item[0] for item in cursor.description] if cursor.description else []
-        return headers, cursor.fetchall()
-    finally:
-        conn.close()
+        if hasattr(conn, "setlimit"):
+            conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1024 * 1024)
+        _authorize(conn, sql, generated_scope)
+        cursor = conn.execute(("EXPLAIN QUERY PLAN " if explain else "") + sql)
+        return runs.read(cursor)
 
 
 def _result_rows(sql: str, status: str, headers: List[str], rows: List[Tuple]):
@@ -935,137 +1045,166 @@ def _result_rows(sql: str, status: str, headers: List[str], rows: List[Tuple]):
     ]
 
 
-def _validated_run(
-    question: str,
-    sql: str,
-    model: str,
-    allow_repair: bool,
-    record_scope: str = "default",
-):
-    valid, message, sql, repaired = _validate_with_known_repairs(
-        sql, allow_repair=allow_repair
-    )
-    if not valid and allow_repair:
-        repair_status, replacement = _repair(
-            question, sql, message, model, record_scope
-        )
-        if repair_status == "ok":
-            valid, message, replacement, local_repaired = _validate_with_known_repairs(
-                replacement, allow_repair=True
-            )
-            sql = replacement
-            repaired = repaired or local_repaired or valid
-    if not valid:
-        return HEADERS, [(question, "validation_error", f"{message}\n\nSQL:\n{sql}")]
-    try:
-        headers, rows = _run_sql(sql)
-    except Exception as exc:
-        first_error = f"{type(exc).__name__}: {exc}"
-        if not allow_repair:
-            return HEADERS, [(question, "sql_error", f"{first_error}\n\nSQL:\n{sql}")]
-        replacement = _known_error_repair(sql, first_error)
-        if replacement:
-            valid2, message2, replacement, _ = _validate_with_known_repairs(
-                replacement, allow_repair=True
-            )
-            if valid2:
-                try:
-                    headers, rows = _run_sql(replacement)
-                    sql, repaired = replacement, True
-                    return _result_rows(sql, "validated_repaired", headers, rows)
-                except Exception as local_error:
-                    first_error = f"{type(local_error).__name__}: {local_error}"
-                    sql = replacement
-        repair_status, replacement = _repair(
-            question, sql, first_error, model, record_scope
-        )
-        if repair_status == "ok":
-            valid2, message2, replacement, _ = _validate_with_known_repairs(
-                replacement, allow_repair=True
-            )
-        else:
-            valid2, message2 = False, replacement
-        if not valid2:
-            return HEADERS, [(question, "sql_error_repair_failed", f"{first_error}\n\n{message2}\n\nSQL:\n{sql}")]
-        try:
-            headers, rows = _run_sql(replacement)
-            sql, repaired = replacement, True
-        except Exception as second:
-            second_error = f"{type(second).__name__}: {second}"
-            local_replacement = _known_error_repair(replacement, second_error)
-            if local_replacement:
-                valid3, _, local_replacement, _ = _validate_with_known_repairs(
-                    local_replacement, allow_repair=True
-                )
-                if valid3:
-                    try:
-                        headers, rows = _run_sql(local_replacement)
-                        return _result_rows(
-                            local_replacement, "validated_repaired", headers, rows
-                        )
-                    except Exception:
-                        pass
-            return HEADERS, [(question, "sql_error_after_repair", f"{type(second).__name__}: {second}\n\nSQL:\n{replacement}")]
-    return _result_rows(sql, "validated_repaired" if repaired else "validated", headers, rows)
+def _check_generated(question, sql):
+    """Reject plausible but wrong reporting-side and contribution totals."""
+    clean = _strip_comments(sql).lower()
+    tables = {name for name, _ in _table_refs(clean)}
+    if re.search(r"\bcast\s*\(\s*(?:\w+\.)?\w*date_iso\s+as\s+(?:int\w*|real|numeric)\b", clean):
+        raise ValueError("Compare ISO date strings directly against YYYY-MM-DD bounds.")
+    if "campaign_finance_penalties" in tables and re.search(r"\bwaived\b", question, re.I):
+        if not re.search(r"\bstatus\s*=\s*'case closed - penalty waived/mitigation'", clean):
+            raise ValueError(_money_instruction(question))
+    if re.search(r"\bcash expenditures?\b", question, re.I) and not re.search(
+            r"\bsubtype\s*=\s*'cash expenditure'", clean):
+        raise ValueError(_money_instruction(question))
+    if re.search(r"\btop\s+\d+\s+donors?\b", question, re.I) and not re.search(
+            r"\bsum\s*\(", clean):
+        raise ValueError("Rank donors by summed contributions grouped by contributor_payee.")
+    ids = re.findall(r"\b(?:filer|committee|pac)(?:\s+id)?\s*[:#]?\s*(\d+)\b", question, re.I)
+    for subject in ids:
+        if not re.search(rf"\b(?:filer_id|\w*committee_id)\s*(?:==?|in\s*\([^)]*?)\s*['\"]?(?<!\d){subject}\b", clean):
+            raise ValueError(f"Filter explicitly by the requested committee ID {subject}.")
+    for year in re.findall(r"\b(?:in|during|for|year)\s+((?:19|20)\d{2})\b", question, re.I):
+        if not re.search(rf"\b{year}\b", clean):
+            raise ValueError(f"Filter explicitly by the requested year {year}.")
+    top = re.search(r"\btop\s+(\d+)\b", question, re.I)
+    if top and (not re.search(r"\border\s+by\b", clean)
+                or not re.search(rf"\blimit\s+{top[1]}\s*;?\s*$", clean)):
+        raise ValueError(f"Rank the requested measure using ORDER BY and LIMIT {top[1]}.")
+    if "committee_money_edges" in tables:
+        role = re.search(r"\b(?:where|and)\s+\(*\s*(?:\w+\.)?reporter_role\s*=\s*'(source|target)'", clean)
+        if not role or re.search(r"\bor\b", _strip_strings(clean)):
+            raise ValueError("Choose one reporter_role in WHERE. Compare both sides using Research.")
+        if (re.search(r"\breceiv\w*\b", question, re.I) and role[1] != "target" or
+                re.search(r"\b(?:sent|paid)\b", question, re.I) and role[1] != "source"):
+            raise ValueError("Use the correct reporting side for the question.")
+    if re.search(r"\bgross receipts?\b", question, re.I):
+        if (not tables & TRANSACTION_RELATIONS or not re.search(
+                r"\b(?:where|and|when)\s+\(*\s*(?:\w+\.)?transaction_direction\s*=\s*'money_in'", clean)
+                or re.search(r"\b(?:where|and|or)\s+\(*\s*(?:\w+\.)?subtype\b", clean)):
+            raise ValueError(_money_instruction(question))
+    elif re.search(r"\b(?:contributions?|donors?|donations?)\b", question, re.I):
+        cash = bool(re.search(r"\bcash\b", question, re.I))
+        inkind = bool(re.search(r"\bin[- ]kind\b", question, re.I))
+        expected = {"cash contribution", "in-kind contribution"}
+        if cash != inkind:
+            expected = {"cash contribution" if cash else "in-kind contribution"}
+        condition = re.search(
+            r"\b(?:where|and|when)\s+\(*\s*(?:\w+\.)?subtype\s*(?:==?\s*('[^']*')|in\s*\(([^()]*)\))", clean)
+        values = {item.strip() for item in (condition[1] or condition[2]).split(",")} if condition else set()
+        if (values != {f"'{key}'" for key in expected} or re.search(r"\bor\b", _strip_strings(clean))
+                or len(re.findall(r"\bsubtype\s*(?:==?|in\s*\()", _strip_strings(clean))) > 1):
+            raise ValueError(_money_instruction(question))
+    if re.search(r"\b(?:coalesce|ifnull)\s*\(\s*(?:\w+\.)?(?:amount_num|penalty_amount)\s*,\s*0\b", clean):
+        raise ValueError("Keep unknown reported amounts as NULL.")
+
+
+def _validated_run(question, sql, model, allow_repair, record_scope="default", *, explain=False):
+    repaired = retried = False
+    for _ in range(5):
+        runs.check()
+        valid, message, sql, changed = _validate_with_known_repairs(sql, allow_repair=allow_repair)
+        repaired |= changed
+        error = "validation_error"
+        if valid:
+            try:
+                if allow_repair:
+                    _check_generated(question, sql)
+                headers, rows = _run_sql(sql, record_scope if allow_repair else None, explain=explain)
+                runs.check()
+                if explain:
+                    return HEADERS, [(question, "validated_draft", sql)]
+                status = "validated_repaired" if repaired else "validated"
+                return _result_rows(sql, status, headers, rows)
+            except (sqlite3.Error, ValueError) as exc:
+                runs.check()
+                message = str(exc)
+                if isinstance(exc, sqlite3.Error):
+                    error = "sql_error_after_repair" if retried else "sql_error"
+                if "interrupted" in message or "too large" in message:
+                    break
+                if allow_repair:
+                    replacement = _known_error_repair(sql, message)
+                    if replacement and replacement != sql:
+                        sql, repaired = replacement, True
+                        continue
+        if not allow_repair or retried:
+            break
+        repair_status, replacement = _repair(question, sql, message, model, record_scope)
+        if repair_status != "ok":
+            break
+        sql, retried, repaired = replacement, True, True
+    return HEADERS, [(question, error, f"{message}\n\nSQL:\n{sql}")]
 
 
 def _cache_key(form) -> tuple:
     f = form or {}
     return (
-        f.get("sql_mode", "generate"),
-        (f.get("question") or "").strip(),
+        f.get("sql_mode", "research"),
+        (f.get("example") or f.get("question") or "").strip(),
         (f.get("manual_sql") or "").strip(),
         (f.get("model") or OLLAMA_MODEL).strip(),
         f.get("generate_only") in {True, "true", "on", "1"},
         transaction_record_scope(f),
+        f.get("context") if f.get("continue") == "1" and not f.get("example") else None,
     )
 
 
 def run(form):
-    # Share a single generation between export_headers and export_rows in this
-    # request only. Never return another visitor's question or stale data.
-    key = _cache_key(form)
+    # A browser must never be able to supply a previously formatted answer.
+    f = form if form is not None else {}
+    for name in ("_ask_summary", "_ask_run"):
+        f.pop(name, None)
+    key = _cache_key(f)
     cached = g.get("ask_result") if has_request_context() else None
     if cached and cached[0] == key:
         return cached[1], cached[2]
-
-    f = form or {}
-    mode = f.get("sql_mode", "generate")
-    question = (f.get("question") or "").strip()
-    manual_sql = (f.get("manual_sql") or "").strip()
-    model = (f.get("model") or OLLAMA_MODEL).strip()
-    generate_only = f.get("generate_only") in {True, "true", "on", "1"}
-    record_scope = transaction_record_scope(f)
-
-    if mode == "manual":
-        headers, rows = _validated_run("Manual SQL", manual_sql, model, False)
-    elif not question:
-        headers, rows = HEADERS, [("", "error", "Please enter a question.")]
-    elif not model:
-        headers, rows = HEADERS, [(question, "error", "Set OLLAMA_MODEL or enter a model name.")]
-    else:
-        status, sql = _generate(question, model, record_scope)
-        if status != "ok" or generate_only:
-            headers, rows = HEADERS, [(question, status, sql)]
+    mode, question, manual_sql, model, draft, record_scope, context = key
+    if mode not in {"research", "generate", "manual"}:
+        raise ValueError("Choose Research, Generate SQL or Manual SQL.")
+    if len(question) > 1200 or len(manual_sql) > 32000:
+        raise ValueError("Shorten the question or SQL statement.")
+    if mode != "manual" and not question:
+        raise ValueError("Enter a question or choose a Research example.")
+    with runs.running(f.get("job")):
+        if mode == "research":
+            stamp = runs.release()
+            previous = runs.lookup(context) if context else None
+            infer = (lambda text: _infer_topic(text, model)) if model else None
+            answer = research(question, record_scope, previous, infer)
+            headers, rows = answer.headers, answer.rows
+            if has_request_context():
+                f["_ask_run"] = runs.remember(answer, stamp)
+                f["_ask_summary"] = answer.summary
+        elif mode == "manual":
+            headers, rows = _validated_run("Manual SQL", manual_sql, model, False, explain=draft)
+        elif not model:
+            raise ValueError("Set OLLAMA_MODEL or enter a model name.")
         else:
-            headers, rows = _validated_run(
-                question, sql, model, True, record_scope
-            )
-
+            if re.search(r"\b(?:forecast|predict|prove|illegal|fraud|wrongdoing)\b", question, re.I):
+                raise ValueError("Ask about reported records, without forecasting or drawing legal conclusions.")
+            status, sql = _generate(question, model, record_scope)
+            if status != "ok":
+                raise ValueError(sql)
+            headers, rows = _validated_run(question, sql, model, True, record_scope, explain=draft)
     if has_request_context():
         g.ask_result = key, headers, rows
     return headers, rows
 
 
-def export_headers(form):
-    headers, _ = run(form)
+def _export(form):
+    if form.get("run_id"):
+        answer = runs.lookup(form["run_id"])
+        return answer.headers, answer.rows
+    headers, rows = run(form)
     if headers[:2] == ["generated_sql", "sql_status"]:
-        return headers[2:]
-    return headers
+        return headers[2:], [tuple(row[2:]) for row in rows if len(row) > 2]
+    return headers, rows
+
+
+def export_headers(form):
+    return _export(form)[0]
 
 
 def export_rows(form) -> Iterable[Tuple]:
-    headers, rows = run(form)
-    if headers[:2] == ["generated_sql", "sql_status"]:
-        return [tuple(row[2:]) for row in rows if len(row) > 2]
-    return rows
+    return _export(form)[1]

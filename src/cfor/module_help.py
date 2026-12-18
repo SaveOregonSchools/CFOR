@@ -24,7 +24,7 @@ MODULE_HELP = {
             "Enter inclusive start and end dates and optionally a committee ID on either side. Set the day window to zero for same-date checks or up to 30 for nearby-date candidates.",
             "Uses Cash Expenditure and Cash Contribution reports from the derived current-version committee ledger, matching directed committee IDs and amounts to the cent.",
             "At least one report must be in the selected range. Counterparts can be outside it within the day window; competing reports outside the range are also checked.",
-            "A pair is shown together only when each report has exactly one candidate. Different dates produce a possible match; competing candidates remain ambiguous and list their transaction IDs.",
+            "Unique reciprocal pairs take priority. Then two expenditures may explain a single receipt, or two receipts a single expenditure. The entire group must fit in the day window. Competing candidates remain unresolved.",
             "Filter by result status or export CSV. Matching uses all eligible reports before the result-row limit is applied, so a small preview cannot manufacture missing counterparts.",
         ],
         [
@@ -45,8 +45,8 @@ MODULE_HELP = {
             ),
         ],
         [
-            "Not found describes the loaded data and chosen window, not a finding that a committee failed to file. Unequal amounts are not matched.",
-            "Explicit committee IDs are required. Missing-ID, undated, zero/negative, in-kind, loan, refund, and other non-cash-type records are outside this check. Split or combined payments are not paired.",
+            "Missing reports can reflect the search window, incomplete coverage or different identifiers. Check the source before drawing conclusions.",
+            "Only cash expenditures and cash contributions with explicit committee IDs, dates and positive amounts qualify. For possible combined groups, compare the parts and payment references. Equal totals alone cannot identify a payment.",
             "Both IDs must appear in the loaded filer data for a match assessment. This does not independently verify PAC classification or registration on a historical date.",
             "The ledger reflects its last build. Rebuild investigation data after importing transactions; current Complete, non-deleted transaction versions are used by modern database builds.",
             "Identical reports are corroboration rather than proof of a transfer's identity. No ambiguous candidate is consumed as a match, even if one candidate has the same date.",
@@ -121,14 +121,13 @@ MODULE_HELP = {
         ],
     ),
     "ask_database": _entry(
-        "Turn a plain-English campaign-finance question into a read-only SQLite "
-        "query using the configured local Ollama model, or validate SQL you write.",
+        "Research reported amounts, filers, donors, spending, amendments and penalty cases. "
+        "Use Generate SQL or Manual SQL for other read-only searches.",
         [
-            "The local model receives a schema guide and your question and proposes "
-            "one SELECT/WITH statement.",
-            "CFOR shows the SQL and applies a conservative validator before it can "
-            "read the database; write and administrative statements are rejected.",
-            "Generate-only mode lets you inspect the proposed SQL without executing it.",
+            "Research answers supported questions with built-in queries. For unfamiliar wording, Ollama can suggest a topic or request clarification. Inspect the subject, date range, sources and filters above the results.",
+            "Keep Continue this search checked for follow-ups. Ask ‘Which of those had penalties?’ to narrow a ranked group. Uncheck to start fresh. Examples start a new search.",
+            "Export this answer saves the original bounded result, up to 500 rows. Research results expire after 30 minutes or sooner if evicted, the application restarts or data changes.",
+            "Generate SQL sends the question and schema guide to Ollama. Manual SQL runs your own query. Select Validate SQL without running it to inspect a draft. A search has a 90-second budget. Cancel discards the answer, though an outstanding model request may finish.",
         ],
         [
             "Exploring a question that is not covered by a fixed query module.",
@@ -142,8 +141,7 @@ MODULE_HELP = {
                     "Question: Which committees received the most money from other "
                     "committees during 2025? Show total amount and transaction count."
                 ],
-                "Verify that the SQL uses the derived committee-money table and "
-                "excludes duplicate mirror reports before relying on the ranking.",
+                "Research totals cash contributions reported by recipients. Compare both sides with ‘What moved between PAC 1 and PAC 2 in 2025?’ using the relevant committee IDs.",
             ),
             _example(
                 "Inspect one filer's larger expenses",
@@ -151,8 +149,7 @@ MODULE_HELP = {
                     "Question: Show filer 416's cash expenditures of at least $1,000 "
                     "in 2025, grouped by payee, with totals and counts."
                 ],
-                "Check the generated date, direction, subtype, and filer filters, "
-                "then compare important rows in Transaction Search.",
+                "The minimum applies to each payment. Check the scope and compare important rows in Transaction Search.",
             ),
         ],
         [
@@ -245,8 +242,8 @@ MODULE_HELP = {
         [
             "Choose one committee and one detector, then set the amount, time-window, "
             "counterparty, or annual-change thresholds.",
-            "The detectors use CFOR's deduplicated committee-money ledger so reciprocal "
-            "ORESTAR reports do not automatically count as two transfers.",
+            "The detectors use grouped cash reports. Different-date pairs and two-to-one combinations remain tentative. Overlapping windows can be expanded individually.",
+            "Annual changes use comparable calendar dates. CFOR prefers prior years of the same parity, then looks for recent active years. Check the comparison years for gaps.",
             "Each finding reports the transactions and measurable features that caused it to rank.",
         ],
         [
@@ -371,7 +368,7 @@ MODULE_HELP = {
         "Apply timing-and-amount detectors to transfers involving a selected committee: "
         "synchronized transfers, converging funding, and rapid pass-through or dispersal.",
         [
-            "CFOR looks for multiple committee-money edges inside the selected time window.",
+            "CFOR compares cash reports in the selected time window. Check the number of distinct committees separately from the number of payments. Expand overlapping candidates to inspect alternative explanations.",
             "Participant and amount thresholds define how much corroborating structure a "
             "pattern needs before it is shown.",
             "Pass-through coverage compares outgoing amounts with recent incoming amounts; "
@@ -586,11 +583,11 @@ MODULE_HELP = {
         ],
     ),
     "investigation_patterns": _entry(
-        "Trace explainable committee-money structures involving a selected committee: "
-        "return flows, two-step paths, and three-committee cycles.",
+        "Look for return flows, two-step paths, recurring paths and three-committee cycles involving a selected committee.",
         [
-            "CFOR uses the deduplicated committee-money ledger and treats the selected "
-            "committee as the anchor of each path.",
+            "CFOR groups compatible cash reports within seven days. A possible pair or combined report counts once for screening. Its date is the earliest report date. Inspect all source reports to verify the interpretation.",
+            "Review queues distinguish money-flow leads, possible reporting explanations and insufficient information. Check the ranking reason and next check separately from evidence quality.",
+            "Recurring paths require separate periods with similar, distinctive amounts. Payments on the same day have unknown order. Expand overlapping candidates or show them individually for separate review and export.",
             "Elapsed-day and amount-similarity settings control how closely path segments must align.",
             "Findings preserve the committee and transaction IDs for source-record review and case saving.",
         ],
@@ -678,6 +675,8 @@ MODULE_HELP = {
         "version changes, and selected penalty statuses without asserting legal violations.",
         [
             "Select one or more filer IDs and an observation type or all observations.",
+            "Default delay and cluster checks compare the recorded dates on original reports. Select the individual timing rule to also inspect amendments with an unverified original.",
+            "Material version changes compare the original and current amendment. Revised committee ID or purpose code compares the current amendment with the complete predecessor linked in its source history. Other changes may exist in the full chain.",
             "Thresholds control delay length, cluster size, and amendment amount changes.",
             "Rows carry a stable finding ID and can be saved to an investigation for review.",
         ],

@@ -12,9 +12,10 @@ below. Always include a numeric `LIMIT` of 500 or fewer.
 - `amount_num` and `aggregate_amount_num` are numeric dollar values. Prefer
   `amount_num` for transaction amounts.
 - `transaction_direction` is `money_in`, `money_out`, `adjustment`, or `other`.
-- When a question specifically asks for contributions, filter `SUBTYPE` to
-  `Cash Contribution` and `In-Kind Contribution`. `money_in` is broader and
-  also includes items sold, miscellaneous receipts, and contribution refunds.
+- For cash contributions use only `SUBTYPE = 'Cash Contribution'`. For in-kind
+  contributions use only `SUBTYPE = 'In-Kind Contribution'`. Unqualified
+  contributions include both. Gross receipts use `transaction_direction = 'money_in'`
+  across all subtypes including items sold, miscellaneous receipts and refunds.
 - Whenever each result row represents a filer or committee, select `filer_id`
   as the first result column alongside its name and include it in `GROUP BY`
   when aggregation requires it. A truly global aggregate does not need one.
@@ -36,9 +37,11 @@ below. Always include a numeric `LIMIT` of 500 or fewer.
 - The immutable raw table retains source text. Clean transaction relations may
   repair Windows punctuation for display and expose the repair counts and
   quality flags; this does not alter the raw record.
-- A committee transfer can be reported by both sides. Use
-  `v_committee_money_edges` for canonical committee-to-committee movements so
-  matching sender/recipient reports are not double-counted.
+- Committee cash can be reported twice, on different dates or in installments.
+  Use `committee_money_edges` and restrict the reporting side. For recipient
+  receipts use `reporter_role='target'` and `subtype='Cash Contribution'`.
+  For sender payments use `reporter_role='source'` and `subtype='Cash Expenditure'`.
+  An expenditure can be a purchase. Never sum both reports as separate transfers.
 - Penalty notices begin with January 2023 violation cases. A penalty record is
   context only. Read `status`: records can be paid, waived, under threshold,
   closed with no violation, assessed, or referred to collections.
@@ -164,8 +167,8 @@ Normalized contributor/payee summary.
 
 ### `v_committee_money_edges` (`m`)
 
-Canonical committee-to-committee transfers. Prefer this view for network and
-money-path questions.
+Legacy view for manual inspection only. Same-date, same-amount matches can
+hide repeated payments or leave mirrored reports. Never use for generated SQL.
 
 - `edge_id`, `transaction_id`, `original_id`, `transaction_status`
 - `transaction_date`, `filed_date`, `amount`, `subtype`
@@ -177,9 +180,8 @@ money-path questions.
 
 ### `committee_money_edges` (`m`)
 
-Underlying committee-transfer observations. It has the same columns as the view
-except `corroborated_by_other_committee`. Use only when the reporting side itself
-matters; otherwise prefer the canonical view.
+Underlying committee observations. It has the same columns as the view except
+`corroborated_by_other_committee`. Use exactly one reporting side for totals.
 
 ### `committee_filing_people` (`p`)
 
@@ -237,8 +239,7 @@ One normalized purpose-code row per transaction code.
 - Join `purpose_codes.source_record_id` to a transaction scope's
   `source_record_id`. The legacy `purpose_codes.tran_id`/`TRAN_ID` join remains
   available when `source_record_id` is absent.
-- For committee paths or transfers, use source/target IDs from
-  `v_committee_money_edges`.
+- For comparing both sides of a committee transfer, use Research.
 - For percentages use `100.0 * numerator / NULLIF(denominator, 0)`.
 - For top-N results, use `ORDER BY` on the requested measure and a numeric LIMIT.
 - `GROUP BY` contains only non-aggregate grouping expressions. Never put

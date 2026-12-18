@@ -9,9 +9,28 @@
 
   const form = document.querySelector('.query-form');
   const progress = form.querySelector('.running-msg');
+  const cancel = form.querySelector('#cancel-ask');
+  cancel?.addEventListener('click', async () => {
+    cancel.disabled = true;
+    cancel.textContent = 'Cancelling…';
+    try {
+      const response = await fetch(cancel.dataset.url, {
+        method: 'POST',
+        body: new URLSearchParams({job: form.elements.job.value})
+      });
+      if (!response.ok || !(await response.json()).cancelled) throw new Error();
+    } catch {
+      cancel.disabled = false;
+      cancel.textContent = 'Retry cancellation';
+    }
+  });
   const reset = () => {
     form.removeAttribute('aria-busy');
     progress.hidden = true;
+    if (cancel) {
+      cancel.disabled = false;
+      cancel.textContent = 'Cancel';
+    }
   };
   form.addEventListener('submit', event => {
     if (event.submitter?.hasAttribute('formaction')) return;

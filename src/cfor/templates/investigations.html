@@ -38,13 +38,13 @@
 
 <section class="panel">
   <h3>Detector feedback</h3>
-  <p class="note">These counts summarize your review judgments. CFOR does not automatically retune a detector until there is enough reviewed evidence to evaluate the change.</p>
+  <p class="note">The percentages use only saved findings you labeled. Exclusions are counted separately. The results describe your review sample and do not measure accuracy across all transactions or automatically change future scores.</p>
   {% if feedback %}
     <div class="table-scroll" tabindex="0"><table>
       <thead><tr><th>Pattern</th><th>Reviewed</th><th>Useful / follow-up</th><th>Explained</th><th>False positives</th><th>Excluded</th><th>False-positive rate</th></tr></thead>
       <tbody>{% for row in feedback %}<tr>
         <td>{{ row.pattern_type }}</td><td>{{ row.reviewed_count }}</td><td>{{ row.useful_count }}</td>
-        <td>{{ row.explained_count }}</td><td>{{ row.false_positive_count }}</td><td>{{ row.excluded_count }}</td><td>{{ row.false_positive_pct }}%</td>
+        <td>{{ row.explained_count }}</td><td>{{ row.false_positive_count }}</td><td>{{ row.excluded_count }}</td><td>{{ row.false_positive_pct ~ '%' if row.false_positive_pct is not none else '—' }}</td>
       </tr>{% endfor %}</tbody>
     </table></div>
   {% else %}<p class="note">Feedback metrics will appear after findings are labeled or excluded.</p>{% endif %}

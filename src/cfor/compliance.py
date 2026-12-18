@@ -10,7 +10,7 @@ from pathlib import Path
 RULESET_PATH = (
     Path(__file__).resolve().parent
     / "rules"
-    / "reporting_observations_v1.json"
+    / "reporting_observations_v2.json"
 )
 
 

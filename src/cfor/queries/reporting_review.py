@@ -7,7 +7,8 @@ from typing import Iterable, List, Tuple
 
 from cfor.common import connect_ro, html_escape, parse_id_list
 from cfor.compliance import load_reporting_ruleset, reporting_rule
-from cfor.review_store import filter_excluded_rows, review_action_html
+from cfor.queries._filing_history import current_cte, filing_cte, original_join, timing_description
+from cfor.review_store import all_excluded_ids, review_action_html
 
 
 RULESET = load_reporting_ruleset()
@@ -49,6 +50,7 @@ RULE_OPTIONS = [
     ("recorded_filing_after_due_date", "Recorded filing date after due date"),
     ("bulk_late_filing_cluster", "Bulk late-filing cluster"),
     ("material_transaction_version_change", "Material transaction-version change"),
+    ("amended_committee_or_purpose", "Revised committee ID or purpose code"),
     ("penalty_status_needs_attention", "Penalty status needing attention"),
 ]
 
@@ -97,6 +99,12 @@ def render_fields(form) -> str:
       <label>Minimum amendment amount change<br><input type="number" name="min_amount_change" value="{html_escape(f.get('min_amount_change', '100'))}" min="0" step="0.01" style="width:130px;"></label>
       <label>Maximum findings<br><input type="number" name="max_rows" value="{html_escape(f.get('max_rows', '500'))}" min="1" max="5000" style="width:110px;"></label>
     </div>
+    <p class="hint">Timing uses dates from the same original filing when available.
+      The individual timing rule also lists unverified amendments for context.
+      Clusters use verified originals. Version changes compare each current amendment
+      with its complete original, using the current transaction date for filtering.
+      Revised ID or purpose compares the current amendment to its linked complete
+      predecessor. Both values must be present.</p>
     <p class="hint"><b>Ruleset:</b> {html_escape(RULESET['ruleset_id'])} {html_escape(RULESET['version'])}, dated {html_escape(RULESET['effective_as_of'])}.</p>
     <p class="hint">{html_escape(RULESET['disclaimer'])}</p>
     """
@@ -147,88 +155,60 @@ def _date_conditions(column: str, options: dict, params: list) -> list[str]:
 
 
 def _late_filing_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    placeholders = ",".join("?" for _ in options["filer_ids"])
-    params: list[object] = [*options["filer_ids"], options["min_delay_days"]]
-    clauses = [
-        f"t.FILER_ID IN ({placeholders})",
-        "JULIANDAY(t.filed_date_iso) - JULIANDAY(t.due_date_iso) >= ?",
-    ]
-    clauses.extend(_date_conditions("t.tran_date_iso", options, params))
-    params.append(options["max_rows"] * 3)
+    cte, params = filing_cte(conn, options)
     rows = conn.execute(
-        f"""
-        SELECT
-            t.filed_date_iso AS observation_date,
-            t.FILER AS filer_name,
-            t.FILER_ID AS filer_id,
-            t.TRAN_ID AS transaction_ids,
-            t.ORIGINAL_ID AS original_id,
-            NULL AS case_number,
-            t.SUBTYPE AS subtype,
-            t.amount_num AS amount,
-            CAST(JULIANDAY(t.filed_date_iso) - JULIANDAY(t.due_date_iso) AS INTEGER) AS days_after_due,
-            t.tran_date_iso,
-            t.due_date_iso,
-            t.TRAN_STATUS
-        FROM transactions AS t
-        WHERE {' AND '.join(clauses)}
-        ORDER BY days_after_due DESC, ABS(COALESCE(t.amount_num, 0)) DESC
+        cte + """
+        SELECT report_filed AS observation_date, FILER AS filer_name,
+               FILER_ID AS filer_id, evidence_ids AS transaction_ids,
+               ORIGINAL_ID AS original_id, SUBTYPE AS subtype, amount_num AS amount,
+               CAST(delay_days AS INTEGER) AS days_after_due,
+               tran_date_iso, report_due, TRAN_STATUS, TRAN_ID,
+               original_known, prior_id, prior_date
+        FROM timing
+        WHERE delay_days >= ? AND (original_known OR ?)
+        ORDER BY original_known DESC, delay_days DESC, ABS(amount_num) DESC, TRAN_ID
         LIMIT ?
         """,
-        params,
+        [*params, options["min_delay_days"], options["rule_id"] != "all",
+         options["max_rows"] * 3 + len(options.get("excluded", ()))],
     ).fetchall()
     output = []
     for row in rows:
-        value = dict(row)
-        value.update(
-            {
-                "rule_id": "recorded_filing_after_due_date",
-                "severity": _severity_for_delay(int(row["days_after_due"])),
-                "evidence_summary": (
-                    f"Transaction {row['transaction_ids']} is dated {row['tran_date_iso']}, "
-                    f"has recorded due date {row['due_date_iso']}, and recorded filing date "
-                    f"{str(row['observation_date'])[:10]} ({int(row['days_after_due'])} days later; "
-                    f"status {row['TRAN_STATUS'] or 'not stated'})."
-                ),
-            }
-        )
-        output.append(value)
+        days = int(row["days_after_due"])
+        output.append({
+            **dict(row),
+            "rule_id": "recorded_filing_after_due_date",
+            "severity": _severity_for_delay(days) if row["original_known"] else "review",
+            "evidence_summary": (
+                f"{timing_description(row)} Recorded due date {row['report_due']}, "
+                f"filing date {row['observation_date']} ({days} full days later)."
+            ),
+        })
     return output
 
 
 def _bulk_cluster_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    placeholders = ",".join("?" for _ in options["filer_ids"])
-    params: list[object] = [*options["filer_ids"], options["min_delay_days"]]
-    clauses = [
-        f"t.FILER_ID IN ({placeholders})",
-        "JULIANDAY(t.filed_date_iso) - JULIANDAY(t.due_date_iso) >= ?",
-    ]
-    clauses.extend(_date_conditions("t.tran_date_iso", options, params))
-    params.extend([options["min_cluster_count"], options["max_rows"] * 3])
+    cte, params = filing_cte(conn, options)
     rows = conn.execute(
-        f"""
-        SELECT
-            DATE(t.filed_date_iso) AS observation_date,
-            MAX(t.FILER) AS filer_name,
-            t.FILER_ID AS filer_id,
-            GROUP_CONCAT(DISTINCT t.TRAN_ID) AS transaction_ids,
-            NULL AS original_id,
-            NULL AS case_number,
-            NULL AS subtype,
-            SUM(COALESCE(t.amount_num, 0)) AS amount,
-            CAST(AVG(JULIANDAY(t.filed_date_iso) - JULIANDAY(t.due_date_iso)) AS INTEGER) AS days_after_due,
-            COUNT(*) AS cluster_count,
-            MIN(t.tran_date_iso) AS first_transaction_date,
-            MAX(t.tran_date_iso) AS last_transaction_date,
-            MAX(CAST(JULIANDAY(t.filed_date_iso) - JULIANDAY(t.due_date_iso) AS INTEGER)) AS max_days_after_due
-        FROM transactions AS t
-        WHERE {' AND '.join(clauses)}
-        GROUP BY t.FILER_ID, DATE(t.filed_date_iso)
+        cte + """
+        SELECT DATE(report_filed) AS observation_date,
+               MAX(FILER) AS filer_name, FILER_ID AS filer_id,
+               GROUP_CONCAT(evidence_ids) AS transaction_ids,
+               SUM(amount_num) AS amount,
+               CAST(AVG(delay_days) AS INTEGER) AS days_after_due,
+               COUNT(*) AS cluster_count,
+               MIN(COALESCE(prior_date, tran_date_iso)) AS first_transaction_date,
+               MAX(COALESCE(prior_date, tran_date_iso)) AS last_transaction_date,
+               CAST(MAX(delay_days) AS INTEGER) AS max_days_after_due
+        FROM timing
+        WHERE original_known AND delay_days >= ?
+        GROUP BY FILER_ID, DATE(report_filed)
         HAVING COUNT(*) >= ?
-        ORDER BY cluster_count DESC, max_days_after_due DESC
+        ORDER BY cluster_count DESC, max_days_after_due DESC, observation_date DESC, FILER_ID
         LIMIT ?
         """,
-        params,
+        [*params, options["min_delay_days"], options["min_cluster_count"],
+         options["max_rows"] * 3 + len(options.get("excluded", ()))],
     ).fetchall()
     output = []
     for row in rows:
@@ -239,7 +219,7 @@ def _bulk_cluster_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
                 "severity": "high_attention" if row["cluster_count"] >= 100 else "attention",
                 "evidence_summary": (
                     f"{int(row['cluster_count'])} transactions dated {row['first_transaction_date']} "
-                    f"through {row['last_transaction_date']} share recorded filing date "
+                    f"through {row['last_transaction_date']} share recorded original filing date "
                     f"{row['observation_date']}; average recorded delay is "
                     f"{int(row['days_after_due'])} days and maximum is "
                     f"{int(row['max_days_after_due'])} days."
@@ -251,68 +231,37 @@ def _bulk_cluster_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
 
 
 def _amendment_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
-    placeholders = ",".join("?" for _ in options["filer_ids"])
-    params: list[object] = [*options["filer_ids"]]
-    version_filters = [f"FILER_ID IN ({placeholders})"]
-    version_filters.extend(_date_conditions("tran_date_iso", options, params))
-    params.extend([options["min_amount_change"], options["max_rows"] * 3])
+    cte, params = current_cte(conn, options)
     rows = conn.execute(
-        f"""
-        WITH versions AS (
-            SELECT
-                t.*,
-                LAG(t.TRAN_ID) OVER version_order AS prior_transaction_id,
-                LAG(t.amount_num) OVER version_order AS prior_amount,
-                LAG(t.contributor_payee_norm) OVER version_order AS prior_counterparty_norm,
-                LAG(t.CONTRIBUTOR_PAYEE) OVER version_order AS prior_counterparty,
-                LAG(t.SUBTYPE) OVER version_order AS prior_subtype,
-                LAG(t.tran_date_iso) OVER version_order AS prior_transaction_date
-            FROM transactions AS t
-            WHERE NULLIF(TRIM(t.ORIGINAL_ID), '') IS NOT NULL
-              AND {' AND '.join(version_filters)}
-            WINDOW version_order AS (
-                PARTITION BY t.ORIGINAL_ID
-                ORDER BY CAST(t.TRAN_ID AS INTEGER), t.source_line_number
-            )
-        )
-        SELECT
-            filed_date_iso AS observation_date,
-            FILER AS filer_name,
-            FILER_ID AS filer_id,
-            prior_transaction_id || ', ' || TRAN_ID AS transaction_ids,
-            ORIGINAL_ID AS original_id,
-            NULL AS case_number,
-            SUBTYPE AS subtype,
-            amount_num AS amount,
-            NULL AS days_after_due,
-            prior_amount,
-            prior_counterparty,
-            CONTRIBUTOR_PAYEE AS current_counterparty,
-            prior_subtype,
-            prior_transaction_date,
-            tran_date_iso,
-            ABS(COALESCE(amount_num, 0) - COALESCE(prior_amount, 0)) AS amount_change
-        FROM versions
-        WHERE prior_transaction_id IS NOT NULL
-          AND (
-              ABS(COALESCE(amount_num, 0) - COALESCE(prior_amount, 0)) >= ?
-              OR COALESCE(contributor_payee_norm, '') <> COALESCE(prior_counterparty_norm, '')
-              OR COALESCE(SUBTYPE, '') <> COALESCE(prior_subtype, '')
-              OR COALESCE(tran_date_iso, '') <> COALESCE(prior_transaction_date, '')
-          )
-        ORDER BY amount_change DESC, observation_date DESC
+        cte + f"""
+        SELECT t.filed_date_iso AS observation_date, t.FILER AS filer_name,
+               t.FILER_ID AS filer_id, p.TRAN_ID || ', ' || t.TRAN_ID AS transaction_ids,
+               t.ORIGINAL_ID AS original_id, t.SUBTYPE AS subtype, t.amount_num AS amount,
+               p.amount_num AS prior_amount, p.CONTRIBUTOR_PAYEE AS prior_counterparty,
+               t.CONTRIBUTOR_PAYEE AS current_counterparty,
+               p.SUBTYPE AS prior_subtype, p.tran_date_iso AS prior_transaction_date,
+               t.tran_date_iso, ABS(t.amount_num - p.amount_num) AS amount_change,
+               COALESCE(t.contributor_payee_norm, '') <> COALESCE(p.contributor_payee_norm, '')
+                   AS changed_party
+        FROM current_rows t
+        {original_join(conn)}
+        WHERE t.TRAN_STATUS = 'Amended' AND p.TRAN_ID IS NOT NULL
+          AND ((amount_change > 0 AND amount_change >= ?) OR changed_party
+               OR COALESCE(t.SUBTYPE, '') <> COALESCE(p.SUBTYPE, '')
+               OR COALESCE(t.tran_date_iso, '') <> COALESCE(p.tran_date_iso, ''))
+        ORDER BY amount_change DESC, observation_date DESC, t.TRAN_ID
         LIMIT ?
         """,
-        params,
+        [*params, options["min_amount_change"], options["max_rows"] * 3 + len(options.get("excluded", ()))],
     ).fetchall()
     output = []
     for row in rows:
         changes = []
-        if float(row["amount_change"] or 0) >= options["min_amount_change"]:
+        if row["amount_change"] and row["amount_change"] >= options["min_amount_change"]:
             changes.append(
                 f"amount ${float(row['prior_amount'] or 0):,.2f} to ${float(row['amount'] or 0):,.2f}"
             )
-        if (row["prior_counterparty"] or "") != (row["current_counterparty"] or ""):
+        if row["changed_party"]:
             changes.append(
                 f"counterparty {row['prior_counterparty'] or '(blank)'} to {row['current_counterparty'] or '(blank)'}"
             )
@@ -330,11 +279,57 @@ def _amendment_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
                 "rule_id": "material_transaction_version_change",
                 "severity": "attention" if float(row["amount_change"] or 0) >= 1000 else "review",
                 "evidence_summary": (
-                    f"ORIGINAL_ID {row['original_id']} changed: " + "; ".join(changes)
+                    f"Original to current amendment ({row['transaction_ids']}): " + "; ".join(changes)
                 ),
             }
         )
         output.append(value)
+    return output
+
+
+def _revision_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
+    fields = {r[1].lower() for r in conn.execute("PRAGMA table_info(transactions_all)")}
+    if not {"contributor_payee_committee_id", "source_transaction_history_id",
+            "purpose_codes", "is_complete", "is_deleted"} <= fields:
+        if options["rule_id"] == "amended_committee_or_purpose":
+            raise ValueError("This check needs a full transaction history with predecessor IDs and purpose codes.")
+        return []
+    cte, params = current_cte(conn, options)
+    # Empty or unknown values cannot demonstrate a reassignment. The explicit
+    # link also catches revisions after the original was already amended.
+    rows = conn.execute(cte + """
+        SELECT t.filed_date_iso AS observation_date, t.FILER AS filer_name, t.FILER_ID AS filer_id,
+               p.TRAN_ID || ', ' || t.TRAN_ID AS transaction_ids, t.ORIGINAL_ID AS original_id,
+               t.SUBTYPE AS subtype, t.amount_num AS amount,
+               NULLIF(TRIM(p.CONTRIBUTOR_PAYEE_COMMITTEE_ID),'') AS old_party,
+               NULLIF(TRIM(t.CONTRIBUTOR_PAYEE_COMMITTEE_ID),'') AS new_party,
+               NULLIF(TRIM(p.PURPOSE_CODES),'') AS old_purpose,
+               NULLIF(TRIM(t.PURPOSE_CODES),'') AS new_purpose
+        FROM current_rows t JOIN transactions_all p
+          ON p.TRAN_ID=t.source_transaction_history_id AND p.FILER_ID=t.FILER_ID
+         AND p.ORIGINAL_ID=t.ORIGINAL_ID AND p.TRAN_ID<>t.TRAN_ID
+         AND p.is_complete=1 AND p.is_deleted=0
+        WHERE t.TRAN_STATUS='Amended'
+          AND (old_party <> new_party OR LOWER(old_purpose) <> LOWER(new_purpose))
+        ORDER BY (old_party <> new_party) IS TRUE DESC, ABS(t.amount_num) DESC, t.TRAN_ID
+        LIMIT ?
+    """, [*params, options["max_rows"] * 3 + len(options.get("excluded", ()))])
+    output = []
+    for row in rows:
+        changes = []
+        if row["old_party"] and row["new_party"] and row["old_party"] != row["new_party"]:
+            changes.append(f"committee ID {row['old_party']} to {row['new_party']}")
+        if (row["old_purpose"] and row["new_purpose"]
+                and row["old_purpose"].casefold() != row["new_purpose"].casefold()):
+            changes.append(f"purpose code {row['old_purpose']} to {row['new_purpose']}")
+        if changes:
+            output.append(dict(row, rule_id="amended_committee_or_purpose",
+                               severity="attention" if changes[0].startswith("committee") else "review",
+                               evidence_summary=(
+                                   f"Predecessor to current amendment ({row['transaction_ids']}) changed "
+                                   + " and ".join(changes)
+                                   + ". A coding correction could explain the change. Verify the source filings."
+                               )))
     return output
 
 
@@ -346,33 +341,34 @@ def _penalty_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
         "p.status IN ('Final Order Issued - Penalty Assessed', 'Referred to Collections')",
     ]
     clauses.extend(_date_conditions("p.final_order_date", options, params))
-    params.append(options["max_rows"] * 3)
-    try:
-        rows = conn.execute(
-            f"""
-            SELECT
-                p.final_order_date AS observation_date,
-                p.filer_name,
-                p.filer_id,
-                NULL AS transaction_ids,
-                NULL AS original_id,
-                p.case_number,
-                NULL AS subtype,
-                p.penalty_amount AS amount,
-                NULL AS days_after_due,
-                p.status,
-                p.violation,
-                p.violation_month,
-                p.violation_year
-            FROM campaign_finance_penalties AS p
-            WHERE {' AND '.join(clauses)}
-            ORDER BY p.final_order_date DESC, p.penalty_amount DESC
-            LIMIT ?
-            """,
-            params,
-        ).fetchall()
-    except sqlite3.Error:
+    params.append(options["max_rows"] * 3 + len(options.get("excluded", ())))
+    if not conn.execute("PRAGMA table_info(campaign_finance_penalties)").fetchone():
+        if options["rule_id"] == "penalty_status_needs_attention":
+            raise ValueError("The penalty records are unavailable in this database.")
         return []
+    rows = conn.execute(
+        f"""
+        SELECT
+            p.final_order_date AS observation_date,
+            p.filer_name,
+            p.filer_id,
+            NULL AS transaction_ids,
+            NULL AS original_id,
+            p.case_number,
+            NULL AS subtype,
+            p.penalty_amount AS amount,
+            NULL AS days_after_due,
+            p.status,
+            p.violation,
+            p.violation_month,
+            p.violation_year
+        FROM campaign_finance_penalties AS p
+        WHERE {' AND '.join(clauses)}
+        ORDER BY p.final_order_date DESC, p.penalty_amount DESC
+        LIMIT ?
+        """,
+        params,
+    ).fetchall()
     output = []
     for row in rows:
         value = dict(row)
@@ -393,6 +389,8 @@ def _penalty_rows(conn: sqlite3.Connection, options: dict) -> list[dict]:
 
 def _format(raw_rows: list[dict], options: dict) -> List[Tuple]:
     output = []
+    severity_order = {"high_attention": 0, "attention": 1, "review": 2}
+    raw_rows.sort(key=lambda row: severity_order.get(row["severity"], 9))
     for row in raw_rows:
         rule = reporting_rule(row["rule_id"])
         transaction_ids = row.get("transaction_ids") or ""
@@ -411,10 +409,14 @@ def _format(raw_rows: list[dict], options: dict) -> List[Tuple]:
             "explanation": row["evidence_summary"],
             "interest_score": interest_score,
             "rule_id": row["rule_id"],
+            "ruleset_version": RULESET["version"],
+            "review_method": "original-filing-v2",
             "severity": row["severity"],
             "case_number": str(row.get("case_number") or ""),
         }
         finding_id, action = review_action_html(META["key"], payload)
+        if finding_id in options.get("excluded", ()):
+            continue
         output.append(
             (
                 RULESET["version"],
@@ -436,13 +438,14 @@ def _format(raw_rows: list[dict], options: dict) -> List[Tuple]:
                 action,
             )
         )
-    severity_order = {"high_attention": 0, "attention": 1, "review": 2}
-    output.sort(key=lambda value: (severity_order.get(value[4], 9), value[5], value[1]))
-    return output[: options["max_rows"]]
+        if len(output) >= options["max_rows"]:
+            break
+    return output
 
 
 def _query(form) -> List[Tuple]:
     options = _options(form or {})
+    options["excluded"] = all_excluded_ids(META["key"])
     conn = connect_ro()
     conn.row_factory = sqlite3.Row
     try:
@@ -453,10 +456,21 @@ def _query(form) -> List[Tuple]:
         if selected in {"all", "bulk_late_filing_cluster"}:
             raw.extend(_bulk_cluster_rows(conn, options))
         if selected in {"all", "material_transaction_version_change"}:
-            raw.extend(_amendment_rows(conn, options))
+            changes = _amendment_rows(conn, options)
+            raw.extend(changes)
+        if selected in {"all", "amended_committee_or_purpose"}:
+            by_pair = {r["transaction_ids"]: r for r in changes} if selected == "all" else {}
+            for revision in _revision_rows(conn, options):
+                existing = by_pair.get(revision["transaction_ids"])
+                if existing:
+                    existing["evidence_summary"] += " " + revision["evidence_summary"]
+                    if revision["severity"] == "attention":
+                        existing["severity"] = "attention"
+                else:
+                    raw.append(revision)
         if selected in {"all", "penalty_status_needs_attention"}:
             raw.extend(_penalty_rows(conn, options))
-        return filter_excluded_rows(_format(raw, options))
+        return _format(raw, options)
     finally:
         conn.close()
 

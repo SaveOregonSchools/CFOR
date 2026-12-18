@@ -227,3 +227,40 @@ def test_ruleset_rejects_dates_outside_its_supported_period(law_review_db) -> No
         oregon_law_review._query(
             {**_form("all"), "start_date": "2026-02-01", "end_date": "2026-03-01"}
         )
+
+
+def test_missing_aggregate_and_unverified_amendments_are_context_only(law_review_db):
+    with sqlite3.connect(law_review_db) as conn:
+        _insert(conn, 17, "701", aggregate_amount_num=None, amount_num=999,
+                ADDR_LINE1="", SUBTYPE="Items Sold at Fair Market Value")
+        _insert(conn, 18, "702", aggregate_amount_num=None, amount_num=777,
+                transaction_direction="money_out", CITY="", STATE="",
+                SUBTYPE="Miscellaneous Other Disbursement", PURP_DESC="Description")
+        _insert(conn, 19, "703", ORIGINAL_ID="202", TRAN_STATUS="Amended",
+                filed_date_iso="2025-12-01")
+    all_results = oregon_law_review._query(_form("all"))
+    assert not ({"101", "701", "702", "703"} & {r[9] for r in all_results})
+    for rule_id, tid in [("or_contributor_detail_over_100", "701"),
+                         ("or_payee_detail_over_100", "702")]:
+        rows = oregon_law_review._query(_form(rule_id))
+        detail = next(row for row in rows if row[9] == tid)
+        assert detail[1] == "additional_facts_needed"
+        assert detail[13] == ""
+        assert "annual aggregate is missing" in detail[17]
+        assert "records calendar-year aggregate" not in detail[17]
+    timing = oregon_law_review._query(_form("or_recorded_filing_after_due"))
+    assert {row[9] for row in timing} == {"100", "101"}
+
+
+def test_in_kind_cash_coincidence_and_competing_candidates(law_review_db):
+    with sqlite3.connect(law_review_db) as conn:
+        conn.execute("ALTER TABLE committee_money_edges ADD subtype TEXT")
+        conn.execute("UPDATE committee_money_edges SET subtype='Cash Expenditure' WHERE transaction_id='699'")
+        conn.executemany(
+            "INSERT INTO committee_money_edges VALUES (?, '3','9','2025-06-01',400,'source','In-Kind')",
+            [("701",), ("702",)],
+        )
+    rows = oregon_law_review._query(_form("or_in_kind_cross_report"))
+    assert {r[1] for r in rows} == {"cannot_evaluate"}
+    assert "Cash Expenditure" in next(r[17] for r in rows if r[9] == "600")
+    assert "no unique pairing" in next(r[17] for r in rows if r[9] == "601")

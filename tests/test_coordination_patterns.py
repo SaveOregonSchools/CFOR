@@ -66,7 +66,7 @@ def test_synchronized_and_pass_through_patterns(tmp_path, monkeypatch) -> None:
     assert synchronized[0][1] == "Synchronized equal-amount transfers"
     assert synchronized[0][8] == 4
     assert "Committee 1 (1)" in synchronized[0][7]
-    assert synchronized[0][17]
+    assert synchronized[0][-2]
 
     pass_through = coordination_patterns._query(
         {**common, "pattern_type": "pass_through"}
