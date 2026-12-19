@@ -67,8 +67,14 @@ CFOR_REVIEWS_DB_PATH=/var/lib/cfor/reviews.db
 PYTHON_DOTENV_DISABLED=1
 ```
 
-The unit uses systemd credentials to supply `CFOR_RECHECK_KEY_FILE` and
-`CFOR_PROXY_KEY_FILE`. Provision the CFOR-specific UserMgr key as
+The unit loads both keys with systemd credentials. Some hosts use an ACL
+that sets group permission bits on the credential files. Before starting
+Gunicorn, the unit copies each key into its runtime directory with mode
+`0600`. CFOR reads only those owner-only copies. Verify that the Nginx
+worker can connect to the socket and cannot read either file. Systemd
+removes the runtime directory on stop.
+
+Provision the CFOR-specific UserMgr key as
 `/etc/cfor/recheck.key`. Generate the separate ingress key once during private
 setup. For example, in a root-only terminal with both parent directories
 already secured, create two **new** files without printing secrets.

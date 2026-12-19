@@ -9,13 +9,16 @@ WorkingDirectory=/opt/cfor
 EnvironmentFile=/etc/cfor/service.env
 LoadCredential=recheck.key:/etc/cfor/recheck.key
 LoadCredential=proxy.key:/etc/cfor/proxy.key
-Environment=CFOR_RECHECK_KEY_FILE=%d/recheck.key
-Environment=CFOR_PROXY_KEY_FILE=%d/proxy.key
 RuntimeDirectory=cfor
 RuntimeDirectoryMode=0750
+# Some systemd credential ACLs set group mode bits. CFOR requires owner-only files.
+ExecStartPre=/usr/bin/install -m 0600 %d/recheck.key /run/cfor/recheck.key
+ExecStartPre=/usr/bin/install -m 0600 %d/proxy.key /run/cfor/proxy.key
+Environment=CFOR_RECHECK_KEY_FILE=/run/cfor/recheck.key
+Environment=CFOR_PROXY_KEY_FILE=/run/cfor/proxy.key
 UMask=0077
 # Keep one worker for UI state, active jobs, Ask answers and cancellation.
-ExecStart=/opt/cfor/.venv/bin/gunicorn --bind unix:/run/cfor/cfor.sock --umask 007 --workers 1 --threads 4 --timeout 180 --no-control-socket 'cfor.web:create_app()'
+ExecStart=/opt/cfor/.venv/bin/gunicorn --bind unix:/run/cfor/cfor.sock --umask 7 --workers 1 --threads 4 --timeout 180 --no-control-socket 'cfor.web:create_app()'
 Restart=on-failure
 NoNewPrivileges=yes
 PrivateTmp=yes
