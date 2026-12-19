@@ -31,6 +31,19 @@ def _secret(name):
     return value
 
 
+def _app_origin(manager_origin):
+    """Only the public HTTPS port may differ from the validated UserMgr origin."""
+    origin = os.getenv("CFOR_ORIGIN", manager_origin)
+    host = urlsplit(manager_origin).hostname
+    if ":" in host:
+        host = f"[{host}]"
+    port = urlsplit(origin).port
+    suffix = f":{port}" if port and port != 443 else ""
+    if origin != f"https://{host}{suffix}":
+        raise ValueError
+    return origin
+
+
 class Gateway:
     """UserMgr alone authenticates. The separate ingress key pins the proxy hop."""
 
@@ -40,21 +53,22 @@ class Gateway:
         except (ImportError, SyntaxError):
             raise ConfigurationError("Install the session-aware UserMgr client.") from None
         try:
-            self.origin = os.environ["USERMGR_ORIGIN"].removesuffix("/")
+            self.manager_origin = os.environ["USERMGR_ORIGIN"].removesuffix("/")
             check_key = _secret("CFOR_RECHECK_KEY_FILE")
             self._proxy_key = _secret("CFOR_PROXY_KEY_FILE")
             if check_key == self._proxy_key:
                 raise ValueError
-            self.checker = Revalidator(self.origin, APP_ID, check_key)
+            self.checker = Revalidator(self.manager_origin, APP_ID, check_key)
+            self.app_origin = _app_origin(self.manager_origin)
             self._parse = trusted_session
         except (KeyError, ValueError, OSError):
-            raise ConfigurationError("Check UserMgr origin and private CFOR key files.") from None
+            raise ConfigurationError("Check UserMgr and CFOR origins and private CFOR key files.") from None
 
     def authenticate(self):
         headers = request.headers
         if (not secrets.compare_digest(headers.get("X-CFOR-Proxy", "").encode(), self._proxy_key.encode())
-                or not request.is_secure or headers.get("X-Forwarded-Proto") != "https"
-                or request.host_url.rstrip("/") != self.origin
+                or request.scheme != "https" or headers.get("X-Forwarded-Proto") != "https"
+                or headers.get("Host") != self.app_origin.removeprefix("https://")
                 or headers.get("X-Forwarded-Prefix") != MOUNT or request.script_root != MOUNT
                 or "Authorization" in headers or set(request.cookies) - {COOKIE}
                 or len(request.cookies.getlist(COOKIE)) > 1):
@@ -178,7 +192,8 @@ def csrf_field():
 
 def _validate_post():
     origin = request.headers.get("Origin")
-    if (g.gateway or origin is not None) and origin != request.host_url.rstrip("/"):
+    expected_origin = g.gateway.app_origin if g.gateway else request.host_url.rstrip("/")
+    if (g.gateway or origin is not None) and origin != expected_origin:
         abort(403)
     if request.mimetype not in ("application/x-www-form-urlencoded", "multipart/form-data"):
         abort(415)
@@ -245,7 +260,7 @@ def install(app, routes, validate):
     )
     app.jinja_env.globals.update(
         csrf_field=csrf_field, current_user=principal, is_admin=is_admin,
-        manager=gateway.origin if gateway else None,
+        manager=gateway.manager_origin if gateway else None,
     )
     permissions = {}
     for path, methods, view, role in routes:

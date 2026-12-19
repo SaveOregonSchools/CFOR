@@ -63,6 +63,7 @@ class Browser:
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
+    monkeypatch.delenv("CFOR_ORIGIN", raising=False)
     client = pytest.importorskip("usermgr_client", reason="install UserMgr client to test protected mode")
     base = tmp_path / "reviews" / "shared.db"
     monkeypatch.setenv("CFOR_ACCESS_MODE", "usermgr")
@@ -220,6 +221,62 @@ def test_secure_cookies_origin_csrf_and_duplicate_form_fields(site):
     assert user.get(CASES + "?id=1&id=2").status_code == 400
     assert user.client.post("/ask/cancel", headers={**user.headers, "Origin": ORIGIN},
                             base_url=MOUNT, json={"csrf_token": token}).status_code == 415
+
+
+def test_separate_app_port_pins_each_origin_and_preserves_roles(site, monkeypatch):
+    import usermgr_client
+
+    manager = ORIGIN + ":7443"
+    app_origin = ORIGIN + ":7444"
+    mount = app_origin + "/cfor/"
+    monkeypatch.setenv("USERMGR_ORIGIN", manager)
+    monkeypatch.setenv("CFOR_ORIGIN", app_origin)
+    original = usermgr_client.Revalidator
+    destinations = []
+
+    def revalidator(origin, app_id, key):
+        destinations.append((origin, app_id))
+        return original(origin, app_id, key)
+
+    monkeypatch.setattr(usermgr_client, "Revalidator", revalidator)
+    app = web.create_app()
+    assert destinations == [(manager, "cfor")]
+    for wrong in (manager, ORIGIN, ORIGIN + ":7445", "https://other.example.test:7444"):
+        assert app.test_client().get(CASES, base_url=wrong, headers=site.admin.headers).status_code == 403
+    for browser in (site.user, site.admin):
+        client = app.test_client()
+        headers = browser.headers
+        page = client.get(CASES, base_url=mount, headers=headers)
+        assert page.status_code == 200
+        assert manager + "/usermgr/account" in page.text and manager + "/usermgr/signout" in page.text
+        assert app_origin + "/usermgr/" not in page.text
+        assert 'href="/cfor/static/' in page.text
+        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text)[1]
+        for wrong in (manager, ORIGIN, app_origin + "/", "null", None):
+            sent = {**headers, "Origin": wrong} if wrong is not None else headers
+            assert client.post("/ask/cancel", base_url=mount, headers=sent,
+                               data={"csrf_token": csrf}).status_code == 403
+        valid = {**headers, "Origin": app_origin}
+        assert client.post("/ask/cancel", base_url=mount, headers=valid,
+                           data={"csrf_token": csrf}).status_code == 200
+        result = client.post(SWITCH, base_url=mount, headers=valid,
+                             data={"csrf_token": csrf, "workspace": "personal"})
+        if browser is site.admin:
+            assert result.status_code == 303 and result.location == "/cfor/investigations"
+        else:
+            assert result.status_code == 403
+
+
+def test_app_origin_must_be_a_canonical_https_origin_on_the_manager_host(site, monkeypatch):
+    for invalid in (
+        "", "http://manager.example.test:7444", "https://other.example.test",
+        "https://manager.example.test@other.example.test", "https://user@manager.example.test",
+        ORIGIN + ":0", ORIGIN + ":65536", ORIGIN + ":07444", ORIGIN + ":443",
+        ORIGIN + ":7444/cfor/", ORIGIN + "?query", ORIGIN + "#fragment", ORIGIN + "\n",
+    ):
+        monkeypatch.setenv("CFOR_ORIGIN", invalid)
+        with pytest.raises(ConfigurationError):
+            web.create_app()
 
 
 def test_role_permissions_and_query_allowlists(site, monkeypatch):

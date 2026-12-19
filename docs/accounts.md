@@ -45,8 +45,10 @@ of a protected Linux server. Each installation keeps its own review files.
    python -c "from usermgr_client import register_app, trusted_session, Revalidator"
    ```
 
-2. Use a single trusted HTTPS origin. Set `USERMGR_ORIGIN` to its canonical
-   scheme and authority without a path, for example `https://manager.example.invalid`.
+2. Set `USERMGR_ORIGIN` to the manager’s canonical HTTPS origin without a
+   path, for example `https://manager.example.invalid`. CFOR uses this
+   origin by default. For a [separate HTTPS port](#separate-https-port),
+   configure both applications before registration.
    Use a valid, backend-trusted certificate. Set `CFOR_ACCESS_MODE=usermgr`,
    `OR_CF_DB_PATH` and `CFOR_REVIEWS_DB_PATH`. Disable debug and request-body
    logging. Use the [Linux configuration](linux-readiness.md) for private keys,
@@ -81,6 +83,24 @@ of a protected Linux server. Each installation keeps its own review files.
    once, then use `provision` for each independently verified new UserMgr UUID.
    Grant only the approved role in UserMgr. Missing files or mappings stop
    access. The web app never assigns, provisions or repairs ownership.
+
+## Separate HTTPS port
+
+For a dedicated CFOR listener on the same hostname, set
+`CFOR_ORIGIN=https://manager.example.invalid:7444` in CFOR. Use the exact
+browser origin with no trailing slash, path or default port. Add
+`"/cfor/":7444` to UserMgr’s `USERMGR_APP_PORTS` JSON object, preserving
+all other apps. Follow [UserMgr’s separate port setup](https://github.com/SaveOregonSchools/UserMgr/blob/main/docs/operations.md#optional-separate-https-ports)
+for listener configuration and fresh sign-in.
+
+The CFOR listener must accept only the configured host, port and `/cfor/`
+path. Check POST origins against `CFOR_ORIGIN` and pass the browser’s
+`Origin` unchanged. Send CFOR the exact app `Host` including its nondefault
+port. For the private authorization subrequest, send the manager’s `Host`
+instead. Direct anonymous browser navigations to `/usermgr/launch/cfor`
+on the manager origin. Registration, grant rechecks, account settings and
+sign-out all use `USERMGR_ORIGIN`. Cookies can cross ports on one host, so
+the proxy must still filter them.
 
 ## Request and session checks
 
