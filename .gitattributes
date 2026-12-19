@@ -5,3 +5,4 @@
 *.yaml text eol=lf
 *.conf text eol=lf
 *.service.example text eol=lf
+*.socket.example text eol=lf

@@ -1,0 +1,12 @@
+[Unit]
+Description=Private CFOR first-visit workspace requests
+
+[Socket]
+ListenStream=/run/cfor-provision.sock
+SocketUser=cfor
+SocketGroup=cfor
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

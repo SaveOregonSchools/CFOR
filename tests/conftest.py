@@ -11,6 +11,8 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 def private_paths(tmp_path, monkeypatch):
     from cfor import common
 
+    monkeypatch.delenv("CFOR_PROVISION_SOCKET", raising=False)
+    monkeypatch.delenv("CFOR_ORIGIN", raising=False)
     monkeypatch.setattr(common, "DB_PATH", tmp_path / "campaign.db")
     monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "reviews.db"))
 

@@ -38,8 +38,10 @@ existing network and site-specific access controls.
 4. Put reviews on private local storage outside the release and web root.
    Set the review directory and its `.users` directory to mode 0700 and files
    to 0600 with the application user as owner. The server needs to write
-   review journals. It only reads the UUID map. Stop the app for provisioning,
-   migration, map changes and consistent backups. Follow the migration guide
+   review journals. It only reads the UUID map. Stop the app and any provisioning
+   units for manual changes, migration and consistent backups. The optional
+   [first-visit helper](workspace-migration.md#automatic-setup-on-first-visit)
+   can add new bindings while serving requests. Follow the migration guide
    through dry run, apply and validation **before** allowing review writes.
 5. Set up registration and the UserMgr service key following [the access
    guide](accounts.md#configure-usermgr). Configure the selected production

@@ -8,6 +8,10 @@ import json
 import os
 import re
 import secrets
+import socket
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -84,23 +88,84 @@ def _headers(check, proxy_key):
     }
 
 
+@pytest.fixture(params=[
+    "manual",
+    pytest.param("first-login", marks=pytest.mark.skipif(
+        sys.platform != "linux", reason="the provisioning service checks Linux peer credentials",
+    )),
+])
+def workspaces(request, tmp_path, monkeypatch):
+    """Use the real Unix stream protocol for the opt-in automatic setup."""
+    from usermgr.recheck import issue_key
+
+    from cfor.migrate import initialize
+
+    monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
+    monkeypatch.delenv("CFOR_PROVISION_SOCKET", raising=False)
+    recheck_file = tmp_path / "keys" / "recheck"
+    monkeypatch.setenv("USERMGR_RECHECK_HASHES", issue_key("cfor", recheck_file))
+    monkeypatch.setenv("CFOR_RECHECK_KEY_FILE", str(recheck_file))
+    base = tmp_path / "reviews" / "work.db"
+    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(base))
+    initialize(base)
+    if request.param == "manual":
+        yield base, False
+        return
+
+    from usermgr_client import Revalidator
+
+    from cfor import provision_store, provisioner
+
+    history = tmp_path / "ledger" / "history.db"
+    history.parent.mkdir(mode=0o700)
+    provision_store.seed(base, history)
+    checker = Revalidator(ORIGIN, "cfor", recheck_file.read_text(encoding="ascii").strip())
+    path = tmp_path / "provision.sock"
+    stop = Event()
+
+    def serve(listener):
+        requests = 0
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except TimeoutError:
+                continue
+            requests += 1
+            provisioner.handle(conn, base, history, checker)
+        return requests
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(1) as pool:
+        listener.bind(str(path))
+        path.chmod(0o600)
+        listener.listen()
+        listener.settimeout(0.1)
+        monkeypatch.setenv("CFOR_PROVISION_SOCKET", str(path))
+        worker = pool.submit(serve, listener)
+        try:
+            yield base, True
+        finally:
+            stop.set()
+    # No repeat provisioning on refresh, role changes, restored access or logout.
+    assert worker.result() == 1
+    provision_store.verify(base, history)
+
+
 @pytest.mark.skipif(os.getenv("CFOR_TEST_USERMGR") != "1", reason="opt-in real UserMgr test")
-def test_registration_mfa_sso_and_revocation(tmp_path, monkeypatch):
+def test_registration_mfa_sso_and_revocation(tmp_path, monkeypatch, workspaces):
     import pyotp
     import usermgr
     import usermgr_client
     from usermgr.apps import reserve
     from usermgr.auth import hasher
-    from usermgr.recheck import issue_key
     from usermgr.store import Store, create_user, keygen
 
     from cfor import common, web
     from cfor.access.register import register_with_usermgr
-    from cfor.migrate import initialize, provision
+    from cfor.migrate import audit, provision
     from cfor.review_store import stable_finding_id
 
     monkeypatch.delenv("USERMGR_APP_PORTS", raising=False)
-    monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
+    monkeypatch.delenv("CFOR_ORIGIN", raising=False)
     monkeypatch.setattr(common, "DB_PATH", tmp_path / "campaign.db")
     monkeypatch.setenv("CFOR_ACCESS_MODE", "usermgr")
     monkeypatch.setenv("USERMGR_ORIGIN", ORIGIN)
@@ -109,9 +174,6 @@ def test_registration_mfa_sso_and_revocation(tmp_path, monkeypatch):
     proxy_file.write_text(proxy_key, encoding="ascii")
     proxy_file.chmod(0o600)
     monkeypatch.setenv("CFOR_PROXY_KEY_FILE", str(proxy_file))
-    recheck_file = tmp_path / "keys" / "recheck"
-    monkeypatch.setenv("USERMGR_RECHECK_HASHES", issue_key("cfor", recheck_file))
-    monkeypatch.setenv("CFOR_RECHECK_KEY_FILE", str(recheck_file))
 
     key_file = tmp_path / "keys" / "master"
     keygen(key_file)
@@ -144,10 +206,9 @@ def test_registration_mfa_sso_and_revocation(tmp_path, monkeypatch):
     assert _check(admin).status_code == 403  # UserMgr management gives no CFOR rights.
     _submit(admin, "users/" + reader, form, action="save", version=1, grant="cfor")
 
-    base = tmp_path / "reviews" / "work.db"
-    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(base))
-    initialize(base)
-    provision(base, reader)
+    base, automatic = workspaces
+    if not automatic:
+        provision(base, reader)
     app = web.create_app()
     backend = app.test_client()
     browser = _login(manager, "reader", *credentials[reader])
@@ -167,8 +228,14 @@ def test_registration_mfa_sso_and_revocation(tmp_path, monkeypatch):
         assert result.status_code in (401, 403, 503) and "Reader case" not in result.text
 
     initial = _headers(_check(browser), proxy_key)
+    # Even the manager cannot use a reader's session to obtain an ungranted workspace.
+    replay({**initial, "X-UserMgr-Id": operator})
+    if automatic:
+        assert audit(base) == []
     page = through_proxy()
     csrf = _token(page)
+    [binding] = audit(base)
+    assert binding[0] == reader
     assert "/usermgr/account" in page.text and "/usermgr/signout" in page.text
     switch = CASES + "/workspace"
     assert through_proxy(switch, csrf_token=csrf, workspace="shared").status_code == 403
@@ -196,6 +263,7 @@ def test_registration_mfa_sso_and_revocation(tmp_path, monkeypatch):
     assert through_proxy(switch, csrf_token=_token(shared), workspace="personal").status_code == 303
     personal = through_proxy()
     assert "Reader case" in personal.text
+    assert audit(base) == [binding]
     with through_proxy("/export", qkey="saved_findings", csrf_token=_token(personal)) as export:
         assert export.status_code == 200 and export.mimetype == "text/csv"
         batches = iter(export.response)
@@ -217,3 +285,4 @@ def test_registration_mfa_sso_and_revocation(tmp_path, monkeypatch):
     _submit(browser, "logout", browser.get("/usermgr/signout"))
     assert _check(browser).status_code == 401
     replay(restored)
+    assert audit(base) == [binding]

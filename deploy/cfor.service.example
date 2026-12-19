@@ -26,6 +26,7 @@ ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/cfor
 ReadOnlyPaths=/var/lib/cfor/reviews.db.workspaces.db
+InaccessiblePaths=-/var/lib/cfor-provision -/run/cfor-provision
 
 [Install]
 WantedBy=multi-user.target

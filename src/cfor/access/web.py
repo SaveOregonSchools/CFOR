@@ -14,7 +14,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from cfor import workspaces
 
-from . import APP_ID, MOUNT, ConfigurationError
+from . import APP_ID, MOUNT, ConfigurationError, provision
 from .state import LIFETIME, States
 
 COOKIE = "cfor_session"
@@ -48,6 +48,7 @@ class Gateway:
     """UserMgr alone authenticates. The separate ingress key pins the proxy hop."""
 
     def __init__(self):
+        self.provision_socket = provision.configured_socket()
         try:
             from usermgr_client import Revalidator, trusted_session
         except (ImportError, SyntaxError):
@@ -169,8 +170,39 @@ def change_workspace(choice):
     _start(state.identity, state.base, state.personal, selected)
 
 
+def _check_first_get(identity, base):
+    """Check dynamic GET targets before requesting a new personal workspace."""
+    if request.content_length or request.stream.read(1):
+        abort(400)
+    if request.endpoint == "query_page":
+        from cfor import web
+
+        key = request.view_args["qkey"]
+        if identity.role == "User" and key not in web.USER_QUERIES:
+            abort(403)
+        web.ensure_registry()
+        if key not in web.REGISTRY:
+            abort(404)
+    elif "key" in request.view_args:
+        # New users have no private cases yet. Only an administrator can
+        # already have a valid link into the shared case database.
+        if identity.role != "Admin":
+            abort(404)
+        with workspaces.readonly(base) as db:
+            if not db.execute("SELECT 1 FROM investigations WHERE investigation_key=?",
+                              (request.view_args["key"],)).fetchone():
+                abort(404)
+
+
 def _bind(identity, base):
     workspaces.require_database(base, standalone=identity is None)
+    if (identity and g.gateway.provision_socket and request.method == "GET"
+            and provision.missing_binding(base, identity.user_id)):
+        _check_first_get(identity, base)
+        provision.request_workspace(g.gateway.provision_socket, identity)
+        if not g.gateway.active(identity):
+            _clear()
+            abort(403)
     personal = workspaces.personal_path(base, identity.user_id) if identity else None
     previous = g.states.get(session.get("state"))
     if (previous and previous.identity == identity and previous.base == base
@@ -294,13 +326,13 @@ def install(app, routes, validate):
         required = permissions.get((request.endpoint, method))
         if required not in ("User", "Admin"):
             abort(403)
-        _bind(identity, base)
-        if required == "Admin" and not is_admin():
+        if required == "Admin" and identity and identity.role != "Admin":
             abort(403)
-        if method == "POST":
-            _validate_post()
         if any(len(request.args.getlist(key)) > 1 for key in request.args):
             abort(400)
+        _bind(identity, base)
+        if method == "POST":
+            _validate_post()
         validate()
 
     @app.errorhandler(Exception)

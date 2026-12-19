@@ -185,8 +185,10 @@ Pattern-result rows include a save/review control. Each lead records a stable
 finding ID, investigation name, review label, notes, interest score, committee
 and transaction IDs, dates and an explanation. In protected mode Users have
 personal cases. Admins can switch between their own cases and the shared
-workspace on **Investigations**. [Back up the shared file, personal files
-and ownership map together](docs/workspace-migration.md#future-provisioning-and-backups).
+workspace on **Investigations**. Linux sites can enable
+[automatic workspace setup on first visit](docs/workspace-migration.md#automatic-setup-on-first-visit).
+[Back up the shared file, personal files, ownership map and any provisioning
+history together](docs/workspace-migration.md#future-provisioning-and-backups).
 
 Open the **Investigation Dashboard** from the home page to:
 

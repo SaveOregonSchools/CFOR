@@ -80,9 +80,11 @@ of a protected Linux server. Each installation keeps its own review files.
    routing, key configuration and data reconciliation are verified.
 6. For existing accounts use [the reviewed migration plan](workspace-migration.md).
    For a completely new installation run `python -m cfor.migrate init --reviews "$CFOR_REVIEWS_DB_PATH"`
-   once, then use `provision` for each independently verified new UserMgr UUID.
-   Grant only the approved role in UserMgr. Missing files or mappings stop
-   access. The web app never assigns, provisions or repairs ownership.
+   once. By default, use `provision` for each independently verified new
+   UserMgr UUID. Linux sites may opt into [automatic first-visit setup](workspace-migration.md#automatic-setup-on-first-visit)
+   after all existing owners are reconciled. Grant only the approved CFOR
+   role in UserMgr. The web process always reads the ownership map without
+   write access. Missing historical files or conflicting ownership block access.
 
 ## Separate HTTPS port
 

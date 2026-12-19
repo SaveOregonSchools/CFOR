@@ -1,0 +1,28 @@
+[Unit]
+Description=CFOR personal workspace provisioning
+Requires=cfor-provision.socket
+After=cfor-provision.socket network-online.target
+
+[Service]
+User=cfor
+Group=cfor
+WorkingDirectory=/opt/cfor
+EnvironmentFile=/etc/cfor/service.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=CFOR_RECHECK_KEY_FILE=/run/cfor-provision/recheck.key
+LoadCredential=recheck.key:/etc/cfor/recheck.key
+RuntimeDirectory=cfor-provision
+RuntimeDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+ExecStartPre=/usr/bin/install -m 0600 %d/recheck.key /run/cfor-provision/recheck.key
+ExecStart=/opt/cfor/.venv/bin/python -m cfor.provisioner serve --history /var/lib/cfor-provision/history.db
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cfor /var/lib/cfor-provision
+InaccessiblePaths=-/run/cfor
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=

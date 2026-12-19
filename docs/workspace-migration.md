@@ -111,6 +111,78 @@ downgrades, revocation during a request and unavailability of UserMgr.
 
 ## Future provisioning and backups
 
+### Automatic setup on first visit
+
+This optional Linux systemd service applies only to UserMgr installations.
+After setup, create or enroll the person in UserMgr and grant **CFOR User**
+or **CFOR Admin**. On their first authorized visit to CFOR, the helper
+creates one empty personal database for the verified UUID. A User opens it
+directly. An Admin starts in the shared workspace and can switch to their
+personal one. Existing network restrictions still apply.
+
+Giving a person access to another app, signing in to UserMgr alone, or
+requesting a static file creates nothing. Revoking access preserves the
+workspace. Restoring access to that same UUID reuses it. A replacement
+account has a different UUID and never inherits investigations by name.
+
+1. Stop CFOR. Finish migration, reconcile every historical owner and file,
+   run the offline audit and back up the entire set. Only proceed when all
+   existing UserMgr UUIDs with prior work are accounted for. Start from an
+   audited empty map only for a new installation.
+2. Create a separate private directory on persistent local storage, outside
+   the review directory. As the CFOR service account, seed the ownership
+   history **once**, at its final absolute path. These examples assume the
+   service uses the paths in the sample units.
+
+   ```sh
+   install -d -o cfor -g cfor -m 0700 /var/lib/cfor-provision
+   sudo -u cfor /opt/cfor/.venv/bin/python -m cfor.provisioner seed \
+     --reviews /var/lib/cfor/reviews.db --history /var/lib/cfor-provision/history.db
+   ```
+
+3. Install the [socket](../deploy/cfor-provision.socket.example) as
+   `/etc/systemd/system/cfor-provision.socket` and its
+   [service](../deploy/cfor-provision.service.example) as
+   `/etc/systemd/system/cfor-provision.service`. Adapt the paths to your
+   release. Set `CFOR_PROVISION_SOCKET=/run/cfor-provision.sock` in the
+   shared CFOR service environment. Keep the web service's read-only
+   map and inaccessible history directory from the [web unit](../deploy/cfor.service.example).
+   Restrict the helper's network access to what it needs for UserMgr HTTPS
+   and name resolution. Keep the socket and both credentials private.
+4. Run `systemctl daemon-reload`, then `systemctl enable --now cfor-provision.socket`
+   and `systemctl start cfor.service`. The socket starts the helper as
+   needed. It exits when idle. Test with a newly enrolled account, repeat
+   the visit and confirm there is exactly one new binding.
+
+The helper checks the local peer, verifies the live CFOR grant and session
+with UserMgr, and checks them again before committing. It compares the
+map with the separately stored history and all personal files. It writes
+both ownership records in one SQLite transaction. Keep both ownership
+databases in rollback journal mode on local storage. If a file is missing,
+sealed, unaccounted for or inconsistent, investigate before retrying.
+The helper never repairs an ownership discrepancy. An interrupted operation
+can leave an unbound file. Preserve it for reconciliation. An unavailable
+helper blocks first-time setup. Users with valid existing bindings still
+use their workspaces through the usual UserMgr checks.
+
+For backups and restores stop the web service, socket and helper. Preserve
+the shared file, complete personal directory, map and history together,
+including any journals. Keep the original absolute paths. Run the offline
+audit and verify the history before restarting.
+
+```sh
+sudo -u cfor /opt/cfor/.venv/bin/python -m cfor.provisioner verify \
+  --reviews /var/lib/cfor/reviews.db --history /var/lib/cfor-provision/history.db
+```
+
+Do not reseed a missing history or edit the map alone. Restore a consistent
+set and reconcile any newer writes. To suspend automatic setup, stop both
+provisioning units, disable the socket, remove `CFOR_PROVISION_SOCKET`
+and restart CFOR. Retain the history and all bindings.
+
+### Manual provisioning
+
+Use these commands on installations without a provisioning history.
 These commands need no legacy database. Run offline after backing up the set.
 
 ```sh

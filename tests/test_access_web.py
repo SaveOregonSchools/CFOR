@@ -1,19 +1,21 @@
 """All users, keys, legacy history and campaign data here are disposable."""
 import io
 import json
+import os
 import re
 import secrets
 import sqlite3
 import sys
 from contextlib import closing
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 from werkzeug.datastructures import MultiDict
 
 from cfor import common, migrate, review_store, web, workspaces
-from cfor.access import ConfigurationError, register
+from cfor.access import ConfigurationError, provision, register
 from cfor.queries import _ask_runs as runs
 from cfor.queries import ask_database as ask
 
@@ -63,7 +65,6 @@ class Browser:
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
-    monkeypatch.delenv("CFOR_ORIGIN", raising=False)
     client = pytest.importorskip("usermgr_client", reason="install UserMgr client to test protected mode")
     base = tmp_path / "reviews" / "shared.db"
     monkeypatch.setenv("CFOR_ACCESS_MODE", "usermgr")
@@ -344,6 +345,169 @@ def test_unknown_uuid_missing_database_and_outage_do_not_fall_back(site):
     page = user.get(CASES)
     assert page.status_code == 503 and site.private.stem not in page.text
     assert not site.private.exists()
+
+
+@pytest.fixture
+def first_login(site, tmp_path, monkeypatch):
+    # Mock the socket itself. A full pytest path can exceed the Unix path limit.
+    path = os.path.join(tmp_path.anchor, "test", "helper.sock")
+    monkeypatch.setenv("CFOR_PROVISION_SOCKET", path)
+    calls = []
+
+    def helper(socket_path, identity):
+        assert socket_path == path
+        calls.append(identity)
+        migrate.provision(site.base, identity.user_id)
+
+    monkeypatch.setattr(provision, "request_workspace", helper)
+    app = web.create_app()
+    app.add_url_rule("/unknown", view_func=lambda: "unlisted")
+    headers = {**site.user.headers, "X-UserMgr-Id": str(uuid4())}
+    return SimpleNamespace(client=app.test_client(), headers=headers, calls=calls)
+
+
+def test_provision_socket_opt_in_and_standalone_isolation(site, tmp_path, monkeypatch):
+    monkeypatch.setattr(provision, "request_workspace", lambda *args: pytest.fail("unexpected helper"))
+    headers = {**site.admin.headers, "X-UserMgr-Id": str(uuid4())}
+    assert site.app.test_client().get(CASES, headers=headers, base_url=MOUNT).status_code == 503
+    for path in ("", "helper.sock", str(tmp_path) + os.sep, str(tmp_path / ".." / "helper.sock"),
+                 str(tmp_path / ("x" * 108)), str(tmp_path / "helper.sock") + "\n"):
+        monkeypatch.setenv("CFOR_PROVISION_SOCKET", path)
+        with pytest.raises(ConfigurationError, match="CFOR_PROVISION_SOCKET"):
+            web.create_app()
+    local = tmp_path / "local" / "reviews.db"
+    migrate.initialize_standalone(local)
+    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(local))
+    monkeypatch.setenv("CFOR_ACCESS_MODE", "standalone")
+    assert web.create_app().test_client().get(CASES).status_code == 200
+
+
+@pytest.mark.parametrize("role", ["User", "Admin"])
+def test_first_login_requests_one_verified_workspace_then_uses_normal_binding(site, first_login, role):
+    client, headers = first_login.client, first_login.headers
+    headers["X-UserMgr-Role"] = role
+    page = client.get(CASES, headers=headers, base_url=MOUNT)
+    assert page.status_code == 200 and "Historic" not in page.text
+    assert ("shared admin notes" in page.text) == (role == "Admin")
+    assert client.get(CASES, headers=headers, base_url=MOUNT).status_code == 200
+    identity, = first_login.calls
+    assert identity.user_id == headers["X-UserMgr-Id"] and identity.role == role
+    assert identity.session_id == headers["X-UserMgr-Session"] and identity.app_id == "cfor"
+    assert workspaces.personal_path(site.base, identity.user_id).is_file()
+
+
+def test_first_login_at_a_direct_link(site, first_login):
+    client = first_login.client
+    admin = {**site.admin.headers, "X-UserMgr-Id": str(uuid4())}
+    shared_case = CASES + "/" + review_store.investigation_key("Team")
+    assert client.get(shared_case, headers=admin, base_url=MOUNT).status_code == 200
+    assert client.get("/query/saved_findings", headers=first_login.headers, base_url=MOUNT).status_code == 200
+    assert [user.role for user in first_login.calls] == ["Admin", "User"]
+
+
+def test_first_login_requires_valid_authenticated_get(site, first_login):
+    client, headers = first_login.client, first_login.headers
+    for method, path, status in (
+        ("GET", "/unknown", 403), ("GET", "/absent", 404), ("GET", "/refresh", 405),
+        ("GET", "/static/missing.css", 404), ("GET", "/query/unlisted", 403),
+        ("GET", CASES + "/missing", 404), ("GET", CASES + "?x=1&x=2", 400),
+        ("HEAD", CASES, 503), ("POST", "/ask/cancel", 503), ("POST", SWITCH, 403),
+    ):
+        response = client.open(path, method=method, headers=headers, base_url=MOUNT)
+        assert response.status_code == status, (method, path)
+    assert client.get(CASES, headers=headers, data="unexpected", base_url=MOUNT).status_code == 400
+    admin = {**headers, "X-UserMgr-Role": "Admin"}
+    assert client.get("/query/unlisted", headers=admin, base_url=MOUNT).status_code == 404
+    for field in ("X-CFOR-Proxy", "X-UserMgr-Session", "X-UserMgr-Id", "X-Forwarded-Prefix"):
+        assert client.get(CASES, headers={**headers, field: ""}, base_url=MOUNT).status_code == 403
+    site.active = False
+    assert client.get(CASES, headers=headers, base_url=MOUNT).status_code == 403
+    assert first_login.calls == []
+
+
+def test_first_login_never_repairs_a_sealed_or_broken_binding(site, first_login):
+    client = first_login.client
+    headers = site.user.headers
+    uid = headers["X-UserMgr-Id"]
+    mapping = workspaces.map_path(site.base)
+    assert client.get(CASES, headers=headers, base_url=MOUNT).status_code == 200
+    with closing(sqlite3.connect(mapping)) as db, db:
+        db.execute("UPDATE bindings SET sealed=1 WHERE uuid=?", (uid,))
+    assert client.get(CASES, headers=headers, base_url=MOUNT).status_code == 503
+    with closing(sqlite3.connect(mapping)) as db, db:
+        db.execute("UPDATE bindings SET sealed=0 WHERE uuid=?", (uid,))
+    site.private.rename(site.private.with_suffix(".saved"))
+    assert client.get(CASES, headers=headers, base_url=MOUNT).status_code == 503
+    assert not site.private.exists()
+    assert first_login.calls == []
+
+
+def test_first_login_needs_an_intact_map_and_review_set(site, first_login):
+    def unavailable():
+        assert first_login.client.get(CASES, headers=first_login.headers, base_url=MOUNT).status_code == 503
+        assert first_login.calls == []
+
+    mapping = workspaces.map_path(site.base)
+    for path in (site.base, workspaces.users_dir(site.base), mapping):
+        saved = path.rename(path.with_name(path.name + ".saved"))
+        unavailable()
+        assert not path.exists()
+        saved.rename(path)
+    with closing(sqlite3.connect(mapping)) as db:
+        db.execute("PRAGMA user_version=2")
+    unavailable()
+    with closing(sqlite3.connect(mapping)) as db:
+        db.executescript("PRAGMA user_version=1; ALTER TABLE bindings RENAME TO missing;")
+    unavailable()
+    with closing(sqlite3.connect(mapping)) as db:
+        db.execute("CREATE VIEW bindings AS SELECT * FROM missing")
+    unavailable()
+
+
+def test_first_login_needs_helper_success_active_grant_and_a_verified_binding(
+        site, first_login, monkeypatch, caplog):
+    client, headers = first_login.client, first_login.headers
+
+    def offline(*args):
+        raise workspaces.WorkspaceError("offline")
+
+    monkeypatch.setattr(provision, "request_workspace", offline)
+    assert client.get(CASES, headers=site.user.headers, base_url=MOUNT).status_code == 200
+    assert client.get(CASES, headers=headers, base_url=MOUNT).status_code == 503
+    monkeypatch.setattr(provision, "request_workspace", lambda *args: None)
+    assert client.get(CASES, headers=headers, base_url=MOUNT).status_code == 503
+    monkeypatch.setattr(provision, "request_workspace", lambda *args: setattr(site, "active", False))
+    assert client.get(CASES, headers=headers, base_url=MOUNT).status_code == 403
+    assert headers["X-UserMgr-Session"] not in caplog.text
+
+
+def test_provision_client_bounded_request_and_exact_response(tmp_path, monkeypatch):
+    actor = SimpleNamespace(user_id=str(uuid4()), app_id="cfor", role="User",
+                            session_id=secrets.token_urlsafe(32))
+    transport = MagicMock()
+    monkeypatch.setattr(provision, "socket", transport)
+    regular = tmp_path / "regular"
+    regular.touch()
+    with pytest.raises(workspaces.WorkspaceError):
+        provision.request_workspace(str(regular), actor)
+    transport.socket.assert_not_called()
+    monkeypatch.setattr(provision, "_private_socket", lambda path: None)
+    stream = transport.socket.return_value.__enter__.return_value
+    stream.recv.side_effect = [b"O", b"K\n", b""]
+    provision.request_workspace("test.sock", actor)
+    transport.socket.assert_called_once_with(transport.AF_UNIX, transport.SOCK_STREAM)
+    stream.connect.assert_called_once_with("test.sock")
+    stream.shutdown.assert_called_once_with(transport.SHUT_WR)
+    payload, = stream.sendall.call_args.args
+    assert payload.endswith(b"\n") and payload.count(b"\n") == 1
+    assert json.loads(payload.decode("ascii")) == vars(actor)
+    assert [c.args[0] for c in stream.recv.call_args_list] == [4, 3, 1]
+    assert all(0 < c.args[0] <= 10 for c in stream.settimeout.call_args_list)
+    for replies in ([b""], [b"OK", b""], [b"OK\n", b"x"], [b"FAIL"], [TimeoutError()], [OSError()]):
+        stream.recv.side_effect = replies
+        with pytest.raises(workspaces.WorkspaceError) as exc:
+            provision.request_workspace("test.sock", actor)
+        assert actor.session_id not in str(exc.value)
 
 
 def test_offline_operations_never_replace_missing_migrated_files(site, monkeypatch):
