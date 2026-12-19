@@ -28,5 +28,26 @@ jobs:
       - name: Install project
         run: python -m pip install -e ".[dev]"
 
+      - name: Check out reviewed UserMgr integration
+        if: vars.CFOR_USERMGR_REVISION != ''
+        uses: actions/checkout@v6
+        with:
+          repository: SaveOregonSchools/UserMgr
+          ref: ${{ vars.CFOR_USERMGR_REVISION }}
+          path: .local/usermgr
+          persist-credentials: false
+
+      - name: Install the session-aware client
+        if: vars.CFOR_USERMGR_REVISION != ''
+        run: |
+          python -m pip install ./.local/usermgr
+          python -c "from usermgr_client import Revalidator, trusted_session"
+
       - name: Run tests
-        run: python -m pytest
+        run: python -m pytest -ra
+
+      - name: Exercise UserMgr registration, SSO and revocation
+        if: vars.CFOR_USERMGR_REVISION != '' && matrix.python-version == '3.14'
+        run: |
+          python -m pip install -r .local/usermgr/requirements.txt
+          PYTHONPATH="$PWD/.local/usermgr" CFOR_TEST_USERMGR=1 python -m pytest tests/test_usermgr_integration.py

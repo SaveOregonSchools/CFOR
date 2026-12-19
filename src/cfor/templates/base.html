@@ -4,14 +4,6 @@
 {% macro heading(key, label) -%}
   <h1 class="page-heading"><span class="tile-icon" data-icon="{{ key }}">{{ icon(key) }}</span>{{ label }}</h1>
 {%- endmacro %}
-{% macro new_password(temporary=false) -%}
-  <label>{{ 'Temporary' if temporary else 'New' }} password
-    <input type="password" name="new_password" minlength="15" maxlength="256" autocomplete="new-password" required>
-  </label>
-  <label>Confirm {{ 'temporary' if temporary else 'new' }} password
-    <input type="password" name="confirm_password" minlength="15" maxlength="256" autocomplete="new-password" required>
-  </label>
-{%- endmacro %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -19,7 +11,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='console.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='accounts.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='menu.css') }}">
   {% block head %}{% endblock %}
 </head>
 <body>
@@ -27,7 +19,6 @@
 {% set user = current_user() %}
 <header class="site-header">
   <div class="wrap masthead">
-    {% if user and not user.temporary %}
     <a class="home-link" href="{{ url_for('home') }}"{% if request.endpoint != 'home' %} aria-label="Home"{% endif %}>
       <span class="app-mark">{{ icon('landmark') }}</span>Oregon Campaign Finance
     </a>
@@ -36,32 +27,20 @@
       <a href="{{ url_for('stats_page') }}"{% if request.endpoint == 'stats_page' %} aria-current="page"{% endif %}>{{ icon('stats') }}Statistics</a>
       <a href="{{ url_for('investigations') }}" title="Open Investigation Dashboard"{% if request.endpoint in ('investigations', 'investigation_case') %} aria-current="page"{% endif %}>{{ icon('folder') }}Investigations</a>
     </nav>
-    {% else %}
-    <span class="home-link"><span class="app-mark">{{ icon('landmark') }}</span>Oregon Campaign Finance</span>
-    {% endif %}
     {% if user %}
     <details class="user-menu">
-      <summary aria-label="Account menu for {{ user.username }}">
-        <span class="user-initial" aria-hidden="true">{{ user.username[0] | upper }}</span>
-        <span class="user-login">{{ user.username }}</span>
+      <summary aria-label="UserMgr account menu">
+        <span class="user-initial" aria-hidden="true">{{ icon('people') }}</span>
+        <span class="user-role">{{ user.role }}</span>
       </summary>
       <div class="surface">
-        <div class="user-identity">
-          <strong>{{ user.username }}</strong>
-          <span>{{ user.role }}{% if user.temporary %} · Temporary password{% endif %}</span>
-        </div>
-        {% if is_admin() %}
-        <a href="{{ url_for('accounts_page') }}"{% if request.endpoint == 'accounts_page' %} aria-current="page"{% endif %}>{{ icon('people') }}Accounts</a>
-        {% endif %}
-        {% if not user.temporary %}
-        <a href="{{ url_for('password_page') }}"{% if request.endpoint == 'password_page' %} aria-current="page"{% endif %}>Change password</a>
-        {% endif %}
-        <form method="post" action="{{ url_for('logout') }}">
-          {{ csrf_field() }}
-          <button type="submit">Sign out</button>
-        </form>
+        <div class="user-identity">CFOR · {{ user.role }}</div>
+        <a href="{{ manager }}/usermgr/account">My account</a>
+        <a href="{{ manager }}/usermgr/signout">Sign out</a>
       </div>
     </details>
+    {% else %}
+    <span class="user-role">Standalone</span>
     {% endif %}
     <a class="brand-link" href="{{ organization_url }}" aria-label="Save Oregon Schools website">
       <img class="brand-logo" src="{{ url_for('static', filename='save-oregon-schools-logo.png') }}" alt="Save Oregon Schools">

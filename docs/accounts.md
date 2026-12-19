@@ -1,199 +1,116 @@
-# Accounts and investigations
+# CFOR access and investigations
 
-Choose the account directory **before the first sign-in**. A standalone
-installation needs only CFOR. If you already run IRS990 on the same trusted
-host, you can give selected people one login name and password for both
-apps. Each app still requires a separate sign-in. This is shared password
-storage, without browser single sign-on or an external identity provider.
+CFOR has no local accounts, login, password reset, credential database or
+browser enrollment. A missing or unknown `CFOR_ACCESS_MODE` stops startup.
+Web requests require an existing, complete review database at the absolute
+`CFOR_REVIEWS_DB_PATH`. [Migrate existing installations](workspace-migration.md)
+before switching releases. An empty replacement can hide a lost investigation.
 
-Run operator commands in a private terminal as the operating-system user
-that runs CFOR. The examples use the Windows virtual environment from the
-[installation guide](../README.md#install). On Linux use the equivalent
-`.venv/bin/python`. Replace `YOUR_LOGIN` and `COLLEAGUE` with real login
-names. Keep passwords out of commands, environment files and logs.
+## Choose the boundary
 
-## Standalone setup
+| Mode | Who can open CFOR | Investigations |
+| --- | --- | --- |
+| `standalone` | Anyone on the trusted local machine. Full console and refresh access without sign-in. | A single local file. No workspace switching. |
+| `usermgr` | A current UserMgr login with an active CFOR grant, through the authorized proxy, and a verified, unsealed workspace association. | Users see only their own cases. Admins start in the shared workspace and may switch to their own. |
 
-Leave `CFOR_AUTH_DIR` unset for a private account database at
-`~/.local/share/cfor/access/accounts.sqlite3`. The home directory belongs
-to the user running the process. CFOR ignores `IRS_AUTH_DIR`.
+Standalone accepts direct loopback requests using a loopback host. It rejects
+forwarded identity and proxy headers, personal paths under `*.users`, linked
+files and shared files with an adjacent map or personal directory. Keep the
+file outside every protected set. Only `init-standalone` marks a file for
+unrestricted use. A renamed personal database lacks this marker. Never publish the development server or use
+standalone for outage recovery. See [first run](../README.md#standalone-for-personal-use).
 
-```powershell
-.venv\Scripts\python -m cfor.access status
-.venv\Scripts\python -m cfor.access init YOUR_LOGIN
-```
+In protected mode **User** can run approved research modules, use the configured
+Ask model and guarded SQL, maintain personal investigations, request briefs and
+export their own results. **Admin** can also refresh query plugins, run additional
+plugins, select a model and switch workspaces. Neither role grants access to
+another person's workspace. A CFOR Admin does not become a UserMgr manager.
+UserMgr managers need an explicit CFOR grant.
 
-`status` reports whether the directory has other app memberships and
-whether CFOR has an active administrator. It never lists login names.
-Use `init` once to create the first CFOR Admin. Enter a private passphrase
-twice when prompted. Login names are case-insensitive, 2–80 ASCII characters
-long, start with a letter or digit and may also contain `. _ @ + -`.
-Passphrases must be 15–256 characters long. CFOR stores a scrypt hash.
+## Configure UserMgr
 
-Start CFOR and sign in. Until setup completes, the sign-in page displays
-operator instructions and returns HTTP 503. There are no default credentials
-and the web app cannot create its first administrator.
+Use a [UserMgr](https://github.com/SaveOregonSchools/UserMgr) release that includes
+`docs/integration.md`, `trusted_session`, `Revalidator`, the four verified proxy
+headers and the sign-out confirmation page. Upgrade the manager, client and
+proxy together if necessary. A three-header installation cannot serve this
+version of CFOR. A standalone Windows installation can remain independent
+of a protected Linux server. Each installation keeps its own review files.
 
-## Share an existing IRS990 account directory
+1. Install the reviewed client in CFOR’s environment. From a separate, clean
+   checkout of UserMgr, build a wheel or run `python -m pip install /path/to/UserMgr`
+   on a **build copy**. This installs the standard-library client. Keep the
+   server environment and database key separate. Check the client before use.
 
-Only share between mutually trusted applications using the compatible
-account store on one host. They need the same private, writable local
-directory, normally under one operating-system user. A process with write
-access to the account database can change credentials for every linked app.
-Use standalone stores if those processes require isolation.
+   ```sh
+   python -c "from usermgr_client import register_app, trusted_session, Revalidator"
+   ```
 
-1. Identify the directory used by the running IRS990 service. Its default is
-   `~/.local/share/irs990/access` under its service account. If IRS990 sets
-   `IRS_AUTH_DIR`, use that path. Back up the store before adding memberships.
-2. Set `CFOR_AUTH_DIR` for both the CFOR terminal and web service to that
-   **directory**. Leave IRS990 pointed at its existing directory. The example
-   below assumes both apps run under the same Windows user with the IRS990
-   default. A PowerShell environment assignment lasts only for this session
-   and its child processes. Persist the same absolute path for future starts.
-3. Check `status`. If the account database is missing, verify the path and
-   service user before proceeding. For a first CFOR Admin who already has a
-   permanent IRS990 password, use `grant`. Skip `init` in this case.
+2. Use a single trusted HTTPS origin. Set `USERMGR_ORIGIN` to its canonical
+   scheme and authority without a path, for example `https://manager.example.invalid`.
+   Use a valid, backend-trusted certificate. Set `CFOR_ACCESS_MODE=usermgr`,
+   `OR_CF_DB_PATH` and `CFOR_REVIEWS_DB_PATH`. Disable debug and request-body
+   logging. Use the [Linux configuration](linux-readiness.md) for private keys,
+   routing, storage and a one-worker service.
+3. On the manager host, use UserMgr’s own server environment to run
+   `python -m usermgr recheck-key cfor /private/cfor/recheck.key` with a
+   **new** filename in a private directory. Merge the printed digest entry
+   into the manager’s `USERMGR_RECHECK_HASHES` JSON object, preserving other
+   entries. Restart the manager during a coordinated window. Supply the raw
+   file only to CFOR as `CFOR_RECHECK_KEY_FILE`. A missing or mismatched
+   recheck configuration prevents protected use.
+4. Provision a **different** random ingress key, generated with
+   `secrets.token_urlsafe(32)`, to Nginx and CFOR as described below. Both
+   key-file settings require absolute paths and private permissions. Use
+   mode 0600 or service credentials and never commit these files.
+5. Configure the protected routes with ingress closed to users. In UserMgr,
+   invite app ID `cfor` with path `/cfor/`. Run the following in a private
+   terminal with CFOR’s environment active. Enter the one-time token only
+   at the hidden prompt. An operator-controlled pipe to stdin also works.
 
-```powershell
-$env:CFOR_AUTH_DIR = Join-Path $HOME '.local\share\irs990\access'
-.venv\Scripts\python -m cfor.access status
-.venv\Scripts\python -m cfor.access grant YOUR_LOGIN Admin
-.venv\Scripts\python -m cfor.access status
-```
+   ```sh
+   python -m cfor.access.register --origin https://manager.example.invalid
+   ```
 
-Restart CFOR with that setting. Verify the existing password works and the
-CFOR account menu shows **Admin**. For each additional existing identity,
-grant the intended CFOR role explicitly.
+   The installed `cfor-register` command is equivalent. CFOR submits the
+   display name **CFOR** for approval. Check the registry after a lost
+   response. Never add a registration token to service settings or arguments.
+   Review the ID, path and host before approval. Keep grants empty until
+   routing, key configuration and data reconciliation are verified.
+6. For existing accounts use [the reviewed migration plan](workspace-migration.md).
+   For a completely new installation run `python -m cfor.migrate init --reviews "$CFOR_REVIEWS_DB_PATH"`
+   once, then use `provision` for each independently verified new UserMgr UUID.
+   Grant only the approved role in UserMgr. Missing files or mappings stop
+   access. The web app never assigns, provisions or repairs ownership.
 
-```powershell
-.venv\Scripts\python -m cfor.access grant COLLEAGUE User
-```
+## Request and session checks
 
-An identity must have changed any temporary password in its original app.
-Enroll an Admin first. Each membership can be granted once. The CFOR
-command always targets `cfor`. Creating a new login in CFOR grants only CFOR
-access. To give that person IRS990 access later, the host operator can run
-`python -m access --app irs990 grant COLLEAGUE User` from the IRS990 checkout
-using its environment and the same directory, once IRS990 has an Admin.
+CFOR expects the proxy to overwrite the four UserMgr headers, host, HTTPS
+scheme, prefix and `X-CFOR-Proxy`. The extra key protects the private hop.
+It carries no user identity or permissions. Restrict access to the Unix socket
+as well. Use [Nginx authorization subrequests](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html)
+for every route, including assets. CFOR trusts one scheme and prefix hop via
+[ProxyFix](https://werkzeug.palletsprojects.com/en/stable/middleware/proxy_fix/).
+The proxy strips `/cfor` from the upstream path. It must pass only the
+`cfor_session` application cookie and discard browser Authorization headers.
+Never forward the SSO cookie to CFOR.
 
-**Switching directories does not merge users or cases.** Identical names in
-independent stores identify different accounts. If either installation
-already has personal investigations, preserve the original store and case
-files together and plan the transition on copies. Never overwrite another
-app's account database.
+CFOR validates the session and active grant on entry, rechecks before a
+review commit and before returning results, and checks periodically during
+long SQL and model calls and before every streamed batch. Denial, a role or
+grant change, timeout or outage stops further delivery. Previously downloaded
+bytes cannot be withdrawn. Discard interrupted CSV files and rerun the export.
+A request already sent to a model may finish remotely. CFOR discards its result
+on lost authorization.
 
-## Roles and investigation access
+The application cookie is signed with a random process key. It holds a random
+state reference and CSRF token. Protected cookies are host-only, Secure,
+HttpOnly and SameSite=Lax under `/cfor/`. POST requests need an exact origin
+and one matching form token. State is tied to the app, UUID, login, role and
+review selection. A change rotates the token and invalidates previous Ask
+answers and jobs. Refresh old tabs before submitting. Restarting the worker
+loses temporary state without ending UserMgr sessions or removing reviews.
 
-| Role | What the person can do |
-| --- | --- |
-| User | Run built-in queries and investigations, export results, use Ask Database including validated read-only Manual SQL, manage personal cases and change their own password. |
-| Admin | All User functions, plus manage CFOR accounts, access the shared Admin investigations, select models, refresh plugins and run additional plugins outside the curated list. |
-| Host operator | Use the private terminal for first setup, linking identities, shared password recovery, backups and restores. This is operating-system access, separate from the web roles. |
-
-Only give accounts to people allowed to query and export campaign records.
-All members use the same read-only research database. Treat installed
-plugins as trusted Python code and use only trusted Ollama endpoints.
-
-Existing investigations stay in the shared Admin workspace, the default at
-Admin sign-in. On **Investigations**, choose **Open my personal cases** or
-**Open shared admin cases**. Check the workspace before saving a finding or
-editing notes. Reload forms open in other tabs after switching. A promotion
-grants access to all shared cases. Demotion removes shared access and
-preserves the person's own cases. Admins have no menu to browse another
-person's cases. Treat Admins and host operators as trusted because they can
-reset passwords or access files.
-
-## Manage access and recover a password
-
-Open the account menu and select **Accounts** as an Admin. Choose **Add an
-account** for a new identity, set its role and send its temporary password
-privately. On first sign-in the recipient must choose a permanent password
-and sign in again. Use **Manage** to change roles, disable or re-enable
-access, or issue a temporary password for another CFOR-only member.
-
-Changing a role or enabled status ends that person's CFOR sessions. Keep at
-least one enabled Admin with a permanent password. Disabling someone in one
-app leaves other memberships intact. For complete removal of access, disable
-each membership separately.
-
-Use **Change password** for your own account. A password change affects
-every linked app and ends all sessions for that identity. Only a host
-operator can reset a forgotten shared password or recover the sole Admin.
-After verifying the person's identity, run this for a CFOR member.
-
-```powershell
-.venv\Scripts\python -m cfor.access recover YOUR_LOGIN
-```
-
-Recovery sets a new permanent password and leaves roles and disabled
-memberships unchanged. **Sign out** ends the current CFOR session.
-Sessions expire after 12 hours. Repeated failed sign-ins can trigger a
-15-minute delay across apps sharing the directory. Behind a proxy, several
-people may appear to use the same source address.
-
-## Service settings
-
-For an editable installation, use the ignored project `.env` or set process
-environment variables. Existing process values take precedence. For a packaged
-service, supply variables explicitly to the service and operator commands.
-Restart CFOR after configuration changes.
-
-- `CFOR_AUTH_DIR` takes an absolute directory path outside Git checkouts,
-  releases, web roots, campaign data and review directories. Keep it private.
-  On Linux use mode `0700` for the directory and `0600` for the database.
-  On Windows restrict access with filesystem permissions.
-- `CFOR_AUTH_SECURE=1` requires HTTPS and sets the Secure cookie flag. This
-  is the default outside Windows. Set it explicitly for every hosted install.
-  `0` is for direct loopback HTTP only and defaults on Windows. Both the
-  client address and the requested host must be local for HTTP. Use
-  `http://127.0.0.1:5180`. Keep debug off.
-- `CFOR_SECRET_KEY` is optional. Without it each process generates a new key
-  and a restart requires fresh sign-in. For stable sessions supply a private
-  random value of at least 32 characters, identical across CFOR workers and
-  distinct from keys in other apps. Keep one worker for now because Ask
-  Database keeps follow-up state in process memory.
-
-Use a dedicated HTTPS hostname, even when sharing accounts. Cookies have
-host scope and use the root path. Different ports and URL prefixes do not
-isolate them. Keep the production server on loopback and have the trusted
-proxy validate the host and set the HTTPS scheme. See
-[Flask's security guidance](https://flask.palletsprojects.com/en/stable/web-security/)
-and the [Linux staging checklist](linux-readiness.md).
-
-## Backup and restore
-
-Keep a coordinated, private backup of the following files. Pause changes in
-all linked apps while capturing a recovery set.
-
-- The account snapshot includes **all apps** in the directory, password
-  hashes, memberships and the mapping to CFOR personal case files. The CLI
-  clears sessions and sign-in attempts in the copy and checks its integrity.
-- The shared Admin database is `data/cfor_reviews.db` by default or the file
-  named by `CFOR_REVIEWS_DB_PATH`. Append `.users` to that full filename
-  to find the personal databases, such as `data/cfor_reviews.db.users/<random>.db`.
-  Save the entire directory. Use SQLite backups or copy closed databases with
-  their journals. Preserve the names and layout.
-- Back up the campaign database separately. The account command only copies
-  `accounts.sqlite3`.
-
-The following example uses fresh private directories. Run the backup with
-the active account settings. For a restore test, use a separate terminal and
-set `CFOR_AUTH_DIR` to a **new destination**. The argument to `restore` is
-the **source** backup directory. Neither operation overwrites a database.
-
-```powershell
-# Backup
-.venv\Scripts\python -m cfor.access backup C:\PrivateBackups\snapshot-01\accounts
-
-# Restore test in a separate terminal
-$env:CFOR_AUTH_DIR = 'C:\PrivateRestore\accounts'
-.venv\Scripts\python -m cfor.access restore C:\PrivateBackups\snapshot-01\accounts
-.venv\Scripts\python -m cfor.access status
-```
-
-Restore the matching review set to a private test path and point
-`CFOR_REVIEWS_DB_PATH` there before testing. Verify sign-in, roles and the
-expected personal and shared cases. An old snapshot can restore old passwords
-and access. Reconcile later changes before reopening access. For a real
-restore, stop all linked services, preserve the current files and coordinate
-the directory change across every app.
+**My account** opens UserMgr. **Sign out** opens UserMgr’s confirmation form
+and signs out that browser across apps when confirmed. A stale CFOR cookie
+cannot authorize another request. **My account** also supports ending all
+logins. Manage grants, resets and deactivation in UserMgr alone.

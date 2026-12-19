@@ -2,9 +2,10 @@
 
 CFOR (Campaign Finance for Oregon, pronounced “see-fore”) is a local web application for searching, analyzing, and investigating Oregon campaign finance data. It provides focused queries for transactions, filers, contributors and payees, addresses, committee transfers, amended transactions, committee Statement of Organization history, Oregon penalty notices, explainable money-movement and reporting patterns, saved investigation cases, and optional natural-language database questions through a local Ollama model.
 
-CFOR reads campaign data from a read-only SQLite database. Accounts and
-investigation notes use separate writable databases. Keep these files and
-generated exports out of version control.
+CFOR reads a read-only campaign database. Investigations live in separate
+SQLite files. Choose unrestricted local access or protect the installation
+with [UserMgr](https://github.com/SaveOregonSchools/UserMgr). Keep databases,
+configuration and generated exports outside version control.
 
 ## Requirements
 
@@ -74,46 +75,39 @@ The source contains approved snapshots and effective/expiration timestamps. It
 does not establish when the underlying officer, account, or election change
 occurred, so CFOR retains the cited organization-deadline rule as deferred.
 
-## Set up the first administrator
+## Choose an access mode
 
-CFOR requires sign-in and keeps its own accounts by default. For a new
-standalone installation, run these commands in a private terminal under the
-same operating-system account that will run CFOR. Replace `YOUR_LOGIN`
-with your login name and enter a 15–256 character passphrase when prompted.
+CFOR requires an explicit mode and an absolute review file path. **Upgrading
+a system with accounts or investigations?** Preserve the complete review
+set and follow [the migration guide](docs/workspace-migration.md) before
+starting the new release. Never initialize over existing work.
 
-```powershell
-.venv\Scripts\python -m cfor.access status
-.venv\Scripts\python -m cfor.access init YOUR_LOGIN
-```
+### Standalone for personal use
 
-To reuse an IRS990 login, follow the [shared account setup](docs/accounts.md#share-an-existing-irs990-account-directory)
-before running `init`. Set `CFOR_AUTH_DIR` to the existing account directory
-and use `grant YOUR_LOGIN Admin`. Each app has its own roles and sign-in.
-There is no default password or public registration.
-
-## Run
+Every local visitor has full access to the local workspace. Use only on a
+trusted single-user computer. For a **new** installation in PowerShell, run
+the initialization command once. Use a private directory outside the checkout.
 
 ```powershell
+$env:CFOR_ACCESS_MODE = "standalone"
+$env:CFOR_REVIEWS_DB_PATH = Join-Path $env:LOCALAPPDATA "CFOR\local.db"
+.venv\Scripts\python -m cfor.migrate init-standalone --reviews $env:CFOR_REVIEWS_DB_PATH
 .venv\Scripts\cfor.exe
 ```
 
-On Windows open <http://127.0.0.1:5180> and sign in. Use the account menu
-to change your password or open **Accounts** as an Admin to add users.
-Set `CFOR_PORT` to change the default port.
+Open <http://127.0.0.1:5180>. For subsequent sessions set the same variables
+or use the ignored `.env` file and run `cfor.exe`. The optional `CFOR_PORT`
+changes the port. Standalone refuses protected workspace sets and cannot switch
+to anyone’s personal cases.
 
-```powershell
-$env:CFOR_PORT = "5181"
-.venv\Scripts\cfor.exe
-```
+### UserMgr for protected installations
 
-Keep the local server on `127.0.0.1` with debug off. Plain HTTP is limited
-to loopback and requires `CFOR_AUTH_SECURE=0`, the Windows default. Other
-platforms default to HTTPS. For network use, set `CFOR_AUTH_SECURE=1` and
-use a production server behind a trusted HTTPS proxy.
-
-See [Accounts and investigations](docs/accounts.md) for roles, storage,
-password recovery and backups. [Hosting CFOR on Linux](docs/linux-readiness.md)
-covers Linux readiness and staging checks.
+Use `CFOR_ACCESS_MODE=usermgr`, the session-aware UserMgr client, a restricted
+backend and a trusted HTTPS reverse proxy at `/cfor/`. A manager must approve
+the application and grant roles. Each approved UUID needs a verified workspace
+binding. The local development command refuses this mode. See
+[access and registration](docs/accounts.md) and the
+[Linux deployment and rollback guide](docs/linux-readiness.md).
 
 ## Research Console
 
@@ -155,7 +149,7 @@ The [research and investigation guide](docs/research-and-investigations.md)
 explains the available questions, matching rules and benchmark results.
 
 Add the Ollama settings to your ignored `.env` file. If you have no `.env`
-yet, use `.env.example` as a starting point. Preserve any account settings.
+yet, use `.env.example` as a starting point. Preserve your access mode and storage paths.
 
 ```text
 OLLAMA_ENDPOINTS=http://localhost:11434/api/chat
@@ -189,11 +183,10 @@ are not forced into filer-level grouping.
 
 Pattern-result rows include a save/review control. Each lead records a stable
 finding ID, investigation name, review label, notes, interest score, committee
-and transaction IDs, dates and an explanation. Users have personal cases.
-Admins can switch between personal cases and the shared workspace on
-**Investigations**. Existing cases remain in the shared Admin database at
-`data/cfor_reviews.db` or `CFOR_REVIEWS_DB_PATH`.
-[Back up personal cases with the account directory](docs/accounts.md#backup-and-restore).
+and transaction IDs, dates and an explanation. In protected mode Users have
+personal cases. Admins can switch between their own cases and the shared
+workspace on **Investigations**. [Back up the shared file, personal files
+and ownership map together](docs/workspace-migration.md#future-provisioning-and-backups).
 
 Open the **Investigation Dashboard** from the home page to:
 

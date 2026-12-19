@@ -1,171 +1,222 @@
-"""Flask access controls adapted from irs990-tool/access/web.py (see __init__.py)."""
-from datetime import datetime
+"""Closed route policy shared by loopback standalone and protected CFOR."""
 import os
+import re
 import secrets
 import sqlite3
+from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
 
-from flask import (abort, current_app, g, has_request_context, redirect, render_template,
-                   request, session, url_for)
+from flask import abort, current_app, g, has_request_context, request, session
 from markupsafe import Markup
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import APP_ID, is_configured
-from .store import AccountError, SESSION_SECONDS, Throttled
+from cfor import workspaces
+
+from . import APP_ID, MOUNT, ConfigurationError
+from .state import LIFETIME, States
+
+COOKIE = "cfor_session"
+LOCAL = {"127.0.0.1", "::1", "localhost"}
 
 
-def store():
-    return current_app.extensions["accounts"]
+def _secret(name):
+    path = Path(os.environ[name])
+    if not path.is_absolute() or (os.name == "posix" and path.stat().st_mode & 0o077):
+        raise ValueError
+    value = path.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", value):
+        raise ValueError
+    return value
+
+
+class Gateway:
+    """UserMgr alone authenticates. The separate ingress key pins the proxy hop."""
+
+    def __init__(self):
+        try:
+            from usermgr_client import Revalidator, trusted_session
+        except (ImportError, SyntaxError):
+            raise ConfigurationError("Install the session-aware UserMgr client.") from None
+        try:
+            self.origin = os.environ["USERMGR_ORIGIN"].removesuffix("/")
+            check_key = _secret("CFOR_RECHECK_KEY_FILE")
+            self._proxy_key = _secret("CFOR_PROXY_KEY_FILE")
+            if check_key == self._proxy_key:
+                raise ValueError
+            self.checker = Revalidator(self.origin, APP_ID, check_key)
+            self._parse = trusted_session
+        except (KeyError, ValueError, OSError):
+            raise ConfigurationError("Check UserMgr origin and private CFOR key files.") from None
+
+    def authenticate(self):
+        headers = request.headers
+        if (not secrets.compare_digest(headers.get("X-CFOR-Proxy", "").encode(), self._proxy_key.encode())
+                or not request.is_secure or headers.get("X-Forwarded-Proto") != "https"
+                or request.host_url.rstrip("/") != self.origin
+                or headers.get("X-Forwarded-Prefix") != MOUNT or request.script_root != MOUNT
+                or "Authorization" in headers or set(request.cookies) - {COOKIE}
+                or len(request.cookies.getlist(COOKIE)) > 1):
+            abort(403)
+        identity = self._parse(headers, APP_ID)
+        if identity is None:
+            abort(403)
+        if not self.active(identity):
+            abort(403)
+        return identity
+
+    def active(self, identity):
+        try:
+            return self.checker.is_active(identity) is True
+        except Exception:
+            return False
+
+
+def state_id():
+    return g.get("state_id") if has_request_context() else None
 
 
 def principal():
-    return g.get("principal") if has_request_context() else None
+    return g.state.identity if state_id() else None
 
 
 def is_admin():
-    user = principal()
-    return bool(user and user.admin)
+    return bool(state_id() and (principal() is None or principal().role == "Admin"))
 
 
 def personal_reviews():
-    return bool(principal() and (not is_admin() or session.get("personal_reviews")))
+    return bool(state_id() and g.state.selected == g.state.personal)
+
+
+def _active(states, key, gateway):
+    state = states.get(key)
+    if not state:
+        return False
+    if gateway and not gateway.active(state.identity):
+        states.discard(key)
+        return False
+    return states.get(key) is state
 
 
 def still_active():
-    user = principal()
-    return bool(user and store().resolve(session.get("sid")) == user)
+    return bool(state_id() and _active(g.states, g.state_id, g.gateway))
+
+
+def guard_sql(connection):
+    """Interrupt long queries on revocation. Ask installs its own deadline-aware guard."""
+    if not state_id() or not g.gateway:
+        return
+    states, key, gateway = g.states, g.state_id, g.gateway
+    next_check = monotonic() + 1
+
+    def interrupted():
+        nonlocal next_check
+        if monotonic() < next_check:
+            return False
+        if not _active(states, key, gateway):
+            return True
+        next_check = monotonic() + 1
+        return False
+
+    connection.set_progress_handler(interrupted, 10000)
+
+
+def authorize_commit():
+    if not still_active():
+        abort(403)
+    if principal() and workspaces.binding_path(g.state.base, principal().user_id) != g.state.personal:
+        abort(403)
+
+
+def _clear():
+    if g.states.discard(session.get("state")):
+        session.clear()
+
+
+def _start(identity, base, personal, selected):
+    g.state_id, g.state = g.states.start(identity, base, personal, selected)
+    session.clear()
+    session.update(state=g.state_id, csrf=secrets.token_urlsafe(32))
+
+
+def change_workspace(choice):
+    if not is_admin() or not principal() or not still_active():
+        abort(403)
+    if choice not in ("personal", "shared"):
+        abort(400)
+    state = g.state
+    selected = state.personal if choice == "personal" else state.base
+    workspaces.require_database(selected)
+    # Only one concurrent submit may consume this state. A late response
+    # must not erase a successor's cookie.
+    if not g.states.discard(g.state_id):
+        abort(403)
+    _start(state.identity, state.base, state.personal, selected)
+
+
+def _bind(identity, base):
+    workspaces.require_database(base, standalone=identity is None)
+    personal = workspaces.personal_path(base, identity.user_id) if identity else None
+    previous = g.states.get(session.get("state"))
+    if (previous and previous.identity == identity and previous.base == base
+            and previous.personal == personal):
+        g.state, g.state_id = previous, session["state"]
+        return
+    _clear()
+    if request.method == "POST":
+        abort(403, "Form expired. Reload the page and try again.")
+    selected = personal if identity and identity.role == "User" else base
+    _start(identity, base, personal, selected)
 
 
 def csrf_field():
-    if not has_request_context() or not current_app.secret_key:
+    if not state_id():
         return ""
-    if "csrf" not in session:
-        session["csrf"] = secrets.token_urlsafe(32)
     return Markup('<input type="hidden" name="csrf_token" value="{}">').format(session["csrf"])
 
 
-def _screen(template, title, **kwargs):
-    return render_template(template, title=title, year=datetime.now().year, qkey=None, **kwargs)
-
-
-def login():
-    if not is_configured(store()):
-        return _screen("login.html", "Set up access", account_configured=False, error=""), 503
-    error, status = "", 200
-    if request.method == "POST":
-        try:
-            sid = store().login(request.form.get("username", ""), request.form.get("password", ""),
-                                request.remote_addr or "local", session.get("sid"))
-        except Throttled as exc:
-            return _screen("login.html", "Sign in", account_configured=True, error=str(exc)), 429
-        if sid:
-            session.clear()
-            session["sid"] = sid
-            session["csrf"] = secrets.token_urlsafe(32)
-            return redirect(url_for("home"), 303)
-        error, status = "Sign-in failed. Check your login name and password.", 401
-    return _screen("login.html", "Sign in", account_configured=True, error=error), status
-
-
-def logout():
-    store().logout(g.principal)
-    session.clear()
-    return redirect(url_for("login"), 303)
-
-
-def _password():
-    password = request.form.get("new_password", "")
-    if password != request.form.get("confirm_password", ""):
-        raise AccountError("The passwords did not match.")
-    return password
-
-
-def password_page():
-    error = ""
-    if request.method == "POST":
-        try:
-            store().change_password(g.principal, request.form.get("current_password", ""), _password())
-        except AccountError as exc:
-            error = str(exc)
-        else:
-            session.clear()
-            return redirect(url_for("login"), 303)
-    with store().connect() as db:
-        shared = db.execute("SELECT 1 FROM memberships WHERE account=? AND app<>?",
-                            (g.principal.id, APP_ID)).fetchone() is not None
-    return _screen("password.html", "Change password", account_shared=shared, error=error), 400 if error else 200
-
-
-def accounts_page():
-    error = ""
-    if request.method == "POST":
-        try:
-            action = request.form.get("action", "")
-            store().manage(g.principal, action, request.form.get("username", ""),
-                           request.form.get("role", ""), _password() if action in ("create", "reset") else "")
-        except AccountError as exc:
-            error = str(exc)
-        else:
-            if not still_active():
-                session.clear()
-                return redirect(url_for("login"), 303)
-            return redirect(url_for("accounts_page"), 303)
-    return _screen("accounts.html", "Accounts", error=error,
-                   accounts=store().accounts(g.principal)), 400 if error else 200
-
-
 def _validate_post():
+    origin = request.headers.get("Origin")
+    if (g.gateway or origin is not None) and origin != request.host_url.rstrip("/"):
+        abort(403)
     if request.mimetype not in ("application/x-www-form-urlencoded", "multipart/form-data"):
         abort(415)
-    if request.files:
+    if request.files or request.args:
         abort(400)
     tokens = request.form.getlist("csrf_token")
     expected = session.get("csrf")
     if len(tokens) != 1 or not expected or not secrets.compare_digest(tokens[0].encode(), expected.encode()):
         abort(403, "Form expired. Reload the page and try again.")
-    for key in request.form:
-        if len(request.form.getlist(key)) != 1 or key in request.args:
-            abort(400)
+    if any(len(request.form.getlist(key)) != 1 for key in request.form):
+        abort(400)
 
 
-def _guard_stream(chunks, accounts, actor, sid):
-    """Stop delivering a slow report if access changes after headers went out."""
-    check_at = monotonic() + 1
+def _guard_stream(chunks, states, key, gateway):
+    """Recheck after producing each batch, before delivering any of it."""
     try:
         for data in chunks:
-            if monotonic() >= check_at:
-                if accounts.resolve(sid) != actor:
-                    return
-                check_at = monotonic() + 1
+            if not _active(states, key, gateway):
+                return
             yield data
-    except Exception as exc:
-        # Never log database paths, credentials or streaming query parameters.
-        import logging
-        logging.getLogger(__name__).error("Report stream interrupted (%s)", type(exc).__name__)
-        raise RuntimeError("Report interrupted. Sign in and retry.") from None
+    except Exception:
+        raise RuntimeError("Report interrupted. Reload and retry.") from None
     finally:
         if hasattr(chunks, "close"):
             chunks.close()
 
 
 def _headers(response):
-    if request.endpoint == "static":
-        return response
-    if principal() and session.get("sid") and response.status_code < 400:
-        try:
-            if not still_active():
-                response.close()
-                response = current_app.response_class("Sign in again.", status=401)
-                session.clear()
-            elif response.is_streamed:
-                response.response = _guard_stream(response.response, store(), principal(), session["sid"])
-        except (AccountError, sqlite3.Error, OSError):
+    if state_id() and response.status_code <= 400:
+        if not still_active():
             response.close()
-            response = current_app.response_class("Account service unavailable.", status=503)
+            response = current_app.response_class("Access expired. Reload to continue.", status=403)
+            _clear()
+        elif response.is_streamed:
+            response.response = _guard_stream(response.response, g.states, g.state_id, g.gateway)
     response.headers.update({
         "Cache-Control": "private, no-store",
-        "Referrer-Policy": "no-referrer",
+        "Referrer-Policy": "same-origin",
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; "
@@ -174,68 +225,65 @@ def _headers(response):
     return response
 
 
-def install(app, accounts, routes, validate):
-    """Register a closed set of URL, method, view and minimum-role tuples."""
-    if accounts.app != APP_ID:
-        raise AccountError("Expected the CFOR membership store.")
-    app.extensions["accounts"] = accounts
-    secure = os.getenv("CFOR_AUTH_SECURE", "0" if os.name == "nt" else "1") != "0"
-    secret = os.getenv("CFOR_SECRET_KEY") or secrets.token_bytes(32)
-    if len(secret) < 32:
-        raise AccountError("Set CFOR_SECRET_KEY to a random secret of at least 32 characters or leave it unset.")
+def install(app, routes, validate):
+    mode = os.getenv("CFOR_ACCESS_MODE")
+    if mode not in ("standalone", "usermgr"):
+        raise ConfigurationError("Set CFOR_ACCESS_MODE explicitly to standalone or usermgr.")
+    base = Path(os.getenv("CFOR_REVIEWS_DB_PATH", "")).expanduser()
+    if not base.is_absolute():
+        raise ConfigurationError("Set an absolute CFOR_REVIEWS_DB_PATH.")
+    gateway = Gateway() if mode == "usermgr" else None
+    if gateway:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=1, x_prefix=1)
+    states = States()
     app.config.update(
-        SECRET_KEY=secret,
-        SESSION_COOKIE_NAME=accounts.app + "_session",
-        SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
-        SESSION_COOKIE_SECURE=secure, PREFERRED_URL_SCHEME="https" if secure else "http",
-        SESSION_COOKIE_PATH="/", PERMANENT_SESSION_LIFETIME=SESSION_SECONDS,
+        SECRET_KEY=secrets.token_bytes(32), CFOR_ACCESS_MODE=mode,
+        SESSION_COOKIE_NAME=COOKIE, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=bool(gateway), PREFERRED_URL_SCHEME="https" if gateway else "http",
+        SESSION_COOKIE_PATH=MOUNT + "/" if gateway else "/", PERMANENT_SESSION_LIFETIME=LIFETIME,
         MAX_CONTENT_LENGTH=4 * 1024 * 1024,
     )
-    app.jinja_env.globals.update(csrf_field=csrf_field, current_user=principal, is_admin=is_admin)
+    app.jinja_env.globals.update(
+        csrf_field=csrf_field, current_user=principal, is_admin=is_admin,
+        manager=gateway.origin if gateway else None,
+    )
     permissions = {}
-    for path, methods, view, role in [
-        ("/login", "GET POST", login, "public"),
-        ("/logout", "POST", logout, "User"),
-        ("/password", "GET POST", password_page, "User"),
-        ("/accounts", "GET POST", accounts_page, "Admin"),
-        *routes,
-    ]:
+    for path, methods, view, role in routes:
         app.add_url_rule(path, view_func=view, methods=methods.split(), provide_automatic_options=False)
         for method in methods.split():
             permissions[view.__name__, method] = role
 
     @app.before_request
     def authorize():
-        if request.endpoint is None or request.endpoint == "static":
-            return
-        if not request.is_secure and (
-            app.config["SESSION_COOKIE_SECURE"]
-            or request.remote_addr not in ("127.0.0.1", "::1")
-            or urlsplit(request.host_url).hostname not in ("127.0.0.1", "localhost", "::1")
-        ):
-            abort(403, "Use the secure HTTPS address for this application.")
+        g.states, g.gateway = states, gateway
+        if gateway:
+            try:
+                identity = gateway.authenticate()
+            except HTTPException:
+                _clear()
+                raise
+        else:
+            if (request.remote_addr not in {"127.0.0.1", "::1"}
+                    or urlsplit(request.host_url).hostname not in LOCAL
+                    or any(k.lower().startswith(("x-forwarded-", "x-usermgr-")) for k, _ in request.headers)
+                    or "Forwarded" in request.headers):
+                abort(403)
+            identity = None
         method = "GET" if request.method == "HEAD" else request.method
+        if request.endpoint is None:
+            return  # Flask's own 404 or 405
+        if request.endpoint == "static":
+            if method != "GET":
+                abort(403)
+            return
         required = permissions.get((request.endpoint, method))
-        if required not in ("public", "User", "Admin"):
+        if required not in ("User", "Admin"):
             abort(403)
-        if required != "public":
-            g.principal = store().resolve(session.get("sid"))
-            if not principal():
-                session.clear()
-                if method == "GET":
-                    return redirect(url_for("login"))
-                abort(401)
-            if principal().temporary and request.endpoint not in ("password_page", "logout"):
-                if method == "GET":
-                    return redirect(url_for("password_page"))
-                abort(403)
-            if required == "Admin" and not is_admin():
-                abort(403)
+        _bind(identity, base)
+        if required == "Admin" and not is_admin():
+            abort(403)
         if method == "POST":
             _validate_post()
-        if request.args and (method == "POST" or request.endpoint in {
-                "login", "accounts_page", "password_page", "logout"}):
-            abort(400)
         if any(len(request.args.getlist(key)) > 1 for key in request.args):
             abort(400)
         validate()
@@ -244,9 +292,9 @@ def install(app, accounts, routes, validate):
     def safe_failure(error):
         if isinstance(error, HTTPException):
             return error
-        # No exception text, request targets, form data or session details in diagnostics.
         app.logger.error("Request failed (%s, %s)", request.endpoint, type(error).__name__)
-        if isinstance(error, (AccountError, sqlite3.Error)):
+        if isinstance(error, (workspaces.WorkspaceError, sqlite3.Error, OSError)):
+            _clear()
             return "Service unavailable. Contact the administrator.", 503
         return "Request could not be completed. Contact the administrator.", 500
 

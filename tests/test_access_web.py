@@ -1,251 +1,366 @@
-"""Access checks use real form submissions and independent browser cookies."""
-
+"""All users, keys, legacy history and campaign data here are disposable."""
+import io
 import json
 import re
 import secrets
 import sqlite3
+import sys
+from contextlib import closing
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from werkzeug.datastructures import MultiDict
 
-from cfor import common, review_store, web
-from cfor.access import web as auth
-from cfor.access.store import AccountError, Store
+from cfor import common, migrate, review_store, web, workspaces
+from cfor.access import ConfigurationError, register
+from cfor.queries import _ask_runs as runs
+from cfor.queries import ask_database as ask
+
+ORIGIN = "https://manager.example.test"
+MOUNT = ORIGIN + "/cfor/"
+CASES = "/investigations"
+SWITCH = CASES + "/workspace"
+SOURCE = "investigation_patterns"
+
+
+def finding(name, notes):
+    payload = {"pattern_type": name, "explanation": "Evidence for " + name}
+    return {
+        "source_module": SOURCE, "finding_id": review_store.stable_finding_id(SOURCE, payload),
+        "investigation_name": name, "review_label": "follow_up", "finding_json": json.dumps(payload),
+        "notes": notes,
+    }
+
+
+class Browser:
+    """Only simulate the proxy's verified input. The real client parses all headers."""
+    def __init__(self, site, uid, role):
+        self.site = site
+        self.client = site.app.test_client()
+        self.headers = {
+            "X-CFOR-Proxy": site.proxy, "X-Forwarded-Proto": "https", "X-Forwarded-Prefix": "/cfor",
+            "X-UserMgr-Id": uid, "X-UserMgr-App": "cfor", "X-UserMgr-Role": role,
+            "X-UserMgr-Session": secrets.token_urlsafe(32),
+        }
+        assert self.get(CASES).status_code == 200
+
+    def get(self, path):
+        return self.client.get(path, headers=self.headers, base_url=MOUNT)
+
+    def post(self, path, data=None, *, origin=ORIGIN, **fields):
+        if data is None:
+            data = {"csrf_token": self.session()["csrf"], **fields}
+        return self.client.post(path, headers={**self.headers, "Origin": origin}, data=data, base_url=MOUNT)
+
+    def cookie(self):
+        return self.client.get_cookie("cfor_session", domain="manager.example.test", path="/cfor/").value
+
+    def session(self):
+        return self.site.app.session_interface.get_signing_serializer(self.site.app).loads(self.cookie())
 
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
-    monkeypatch.setenv("CFOR_AUTH_SECURE", "0")
-    monkeypatch.delenv("CFOR_SECRET_KEY", raising=False)
-    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "reviews" / "work.db"))
-    monkeypatch.setattr(common, "DB_PATH", tmp_path / "records.db")
-    accounts = Store(tmp_path / "auth", "cfor")
-    app = web.create_app(accounts)
-    return SimpleNamespace(app=app, accounts=accounts, password=secrets.token_urlsafe())
+    monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
+    client = pytest.importorskip("usermgr_client", reason="install UserMgr client to test protected mode")
+    base = tmp_path / "reviews" / "shared.db"
+    monkeypatch.setenv("CFOR_ACCESS_MODE", "usermgr")
+    monkeypatch.setenv("USERMGR_ORIGIN", ORIGIN)
+    proxy = secrets.token_urlsafe(32)
+    for setting, value in [("CFOR_PROXY_KEY_FILE", proxy), ("CFOR_RECHECK_KEY_FILE", secrets.token_urlsafe(32))]:
+        path = tmp_path / setting
+        path.write_text(value)
+        path.chmod(0o600)
+        monkeypatch.setenv(setting, str(path))
+    state = SimpleNamespace(proxy=proxy, base=base, active=True)
+    # Exercise a genuine pre-cutover workspace with no accounts DB online.
+    migrate.initialize_standalone(base)
+    workspaces.users_dir(base).mkdir(mode=0o700)
+    private = workspaces.workspace_file(base, "a" * 48)
+    migrate._create_reviews(private)
+    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(private))
+    old = finding("Historic", "old private note")
+    review_store.save_finding_review(**old)
+    with closing(sqlite3.connect(private)) as db, db:
+        db.execute("UPDATE finding_reviews SET ai_summary='old brief', ai_model='demo'")
+    snapshot = tmp_path / "legacy.sqlite3"
+    with closing(sqlite3.connect(snapshot)) as db:
+        db.executescript("""
+            PRAGMA user_version=1;
+            CREATE TABLE identities(id,username,temporary);
+            CREATE TABLE memberships(app,account,role,enabled);
+            CREATE TABLE cfor_review_keys(account,workspace);
+            INSERT INTO identities VALUES (9,'legacy-owner',0);
+            INSERT INTO memberships VALUES ('cfor',9,'User',1);
+        """)
+        db.execute("INSERT INTO cfor_review_keys VALUES(9,?)", (private.stem,))
+        db.commit()
+    uid = str(uuid4())
+    plan = migrate.inventory(base, snapshot)
+    plan["identities"][0].update(uuid=uid, verified=True, approve=True)
+    migrate.apply(base, snapshot, plan)
+    snapshot.rename(tmp_path / "offline.sqlite3")
+    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(base))
+    review_store.create_investigation("Team", "shared admin notes")
+    state.private = private
+    other, admin = str(uuid4()), str(uuid4())
+    for new in (other, admin):
+        migrate.provision(base, new)
+    monkeypatch.setattr(client.Revalidator, "is_active", lambda self, actor: state.active)
+    state.app = web.create_app()
+    state.app.add_url_rule("/unknown", view_func=lambda: "unlisted")
+    state.user = Browser(state, uid, "User")
+    state.other = Browser(state, other, "User")
+    state.admin = Browser(state, admin, "Admin")
+    return state
 
 
-def token(client):
-    with client.session_transaction() as data:
-        return data["csrf"]
+def test_missing_unknown_or_incomplete_configuration_never_opens(monkeypatch):
+    monkeypatch.delenv("CFOR_ACCESS_MODE", raising=False)
+    with pytest.raises(ConfigurationError):
+        web.create_app()
+    for mode in ("", "personal", "USERMGR", "usermgr "):
+        monkeypatch.setenv("CFOR_ACCESS_MODE", mode)
+        with pytest.raises(ConfigurationError):
+            web.create_app()
+    monkeypatch.setenv("CFOR_ACCESS_MODE", "usermgr")
+    monkeypatch.delenv("CFOR_RECHECK_KEY_FILE", raising=False)
+    with pytest.raises(ConfigurationError):
+        web.create_app()
+    monkeypatch.setitem(sys.modules, "usermgr_client", SimpleNamespace(trusted_identity=lambda *a: None))
+    with pytest.raises(ConfigurationError):
+        web.create_app()
 
 
-def submit(client, path, **params):
-    return client.post(path, data={"csrf_token": token(client), **params})
+def test_local_only_no_account_routes_or_workspace_switch(web):
+    app = web.create_app()
+    client = app.test_client()
+    page = client.get(CASES)
+    assert page.status_code == 200 and "Standalone" in page.text
+    assert "/usermgr/" not in page.text and SWITCH not in page.text
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text)[1]
+    assert client.post(SWITCH, data={"workspace": "personal", "csrf_token": csrf}).status_code == 403
+    assert client.post("/refresh", data={"csrf_token": csrf}).status_code == 302
+    assert client.post("/refresh", data={"qkey": "example"}).status_code == 403
+    for path in ("/login", "/password", "/accounts", "/logout"):
+        assert client.get(path).status_code == 404
+        assert client.post(path).status_code == 404
+    assert client.get("/", base_url="http://outside.test/").status_code == 403
+    assert client.get("/", environ_overrides={"REMOTE_ADDR": "192.0.2.10"}).status_code == 403
+    assert client.get("/", headers={"X-Forwarded-Proto": "https"}).status_code == 403
 
 
-def sign_in(site, name, password):
-    browser = site.app.test_client()
-    response = browser.get("/login")
-    assert response.status_code == 200
-    before = token(browser)
-    assert before.encode() in response.data
-    result = submit(browser, "/login", username=name, password=password)
-    assert result.status_code == 303 and result.location == "/"
-    assert before != token(browser)
-    return browser
+def test_standalone_refuses_private_or_protected_files_and_never_initializes(tmp_path, monkeypatch):
+    shared = tmp_path / "shared.db"
+    migrate.initialize(shared)
+    private = migrate.provision(shared, str(uuid4()))
+    missing = tmp_path / "missing.db"
+    monkeypatch.setenv("CFOR_ACCESS_MODE", "standalone")
+    for database in [shared, private, missing]:
+        monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(database))
+        assert web.create_app().test_client().get(CASES).status_code in (403, 503)
+    assert not missing.exists()
 
 
-@pytest.fixture
-def admin(site):
-    site.accounts.initialize("owner", site.password)
-    return sign_in(site, "owner", site.password)
+def test_registration_is_operator_only(monkeypatch, capsys):
+    token, calls = secrets.token_urlsafe(32), []
+    monkeypatch.setitem(sys.modules, "usermgr_client",
+                        SimpleNamespace(register_app=lambda *a: calls.append(a), RegistrationError=ValueError))
+    monkeypatch.setattr(sys, "argv", ["cfor-register", "--origin", ORIGIN])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(token + "\n"))
+    register.main()
+    assert calls == [(ORIGIN, "cfor", "CFOR", "/cfor/", token)]
+    assert token not in capsys.readouterr().out
 
 
-def add_user(site, admin, name):
-    temp, password = secrets.token_urlsafe(), secrets.token_urlsafe()
-    response = submit(admin, "/accounts", action="create", role="User", username=name,
-                      new_password=temp, confirm_password=temp)
-    assert response.status_code == 303
-    user = sign_in(site, name, temp)
-    assert user.get("/").location == "/password"
-    assert submit(user, "/investigations/create", name="Blocked").status_code == 403
-    response = submit(user, "/password", current_password=temp,
-                      new_password=password, confirm_password=password)
-    assert response.location == "/login"
-    assert user.get("/").location == "/login"
-    return sign_in(site, name, password), password
-
-
-def test_setup_has_no_default_user_or_browser_registration(site):
-    client = site.app.test_client()
-    assert client.get("/").location == "/login"
-    page = client.get("/login")
-    assert page.status_code == 503 and b"Set up access" in page.data
-    assert b"name=\"password\"" not in page.data
-    assert b"<form" not in page.data
-    assert client.post("/login", data={"username": "someone"}).status_code == 403
-    assert client.post("/accounts", data={"action": "create"}).status_code == 401
-    assert not site.accounts.path.exists()
-    with pytest.raises(AccountError):
-        web.create_app(Store(site.accounts.path.parent, "irs990"))
-
-
-def test_routes_are_closed_by_default_and_block_anonymous_requests(site):
-    site.app.add_url_rule("/future", view_func=lambda: "not granted")
-    client = site.app.test_client()
-    assert client.get("/future").status_code == 403
-    assert client.get("/static/accounts.css").status_code == 200
-    for rule in site.app.url_map.iter_rules():
-        if rule.endpoint in ("login", "static", "<lambda>"):
-            continue
-        path = re.sub("<[^>]+>", "example", rule.rule)
+def test_proxy_required_for_every_route_and_method(site):
+    app = site.app
+    direct = app.test_client()
+    for rule in app.url_map.iter_rules():
+        path = re.sub(r"<[^>]+>", "example", rule.rule)
         for method in rule.methods:
-            response = client.open(path, method=method)
-            if method in ("GET", "HEAD"):
-                assert response.status_code == 302 and response.location == "/login", rule
-            else:
-                assert response.status_code == 401, rule
-            assert "no-store" in response.headers["Cache-Control"]
-    assert not site.accounts.path.exists()
+            assert direct.open(path, method=method, base_url=MOUNT).status_code == 403
+    admin = site.admin
+    assert admin.get("/unknown").status_code == 403
+    assert admin.get("/refresh").status_code == 405
+    for path in ("/login", "/password", "/accounts", "/logout", "/register"):
+        assert admin.get(path).status_code == 404
+    for header, value in [
+        ("X-CFOR-Proxy", ""), ("X-CFOR-Proxy", "wrong"), ("X-UserMgr-Id", "1"),
+        ("X-UserMgr-App", "other"), ("X-UserMgr-Session", ""), ("X-UserMgr-Role", "admin"),
+        ("X-UserMgr-Role", "User,Admin"), ("X-Forwarded-Prefix", "/wrong"),
+        ("X-Forwarded-Proto", "http"), ("Authorization", "Bearer x"),
+        ("Cookie", "other=unfiltered"),
+    ]:
+        raw = app.test_client(use_cookies=False)
+        assert raw.get(CASES, base_url=MOUNT, headers={**admin.headers, header: value}).status_code == 403
+    assert direct.get(CASES, base_url="https://outside.test", headers=admin.headers).status_code == 403
+    assert direct.get(CASES, base_url=MOUNT, headers=admin.headers).status_code == 200
+    assert admin.client.open(CASES, method="DELETE", headers=admin.headers, base_url=MOUNT).status_code == 405
 
 
-def test_transport_session_and_private_error_handling(site, admin, monkeypatch):
-    assert admin.get("/", base_url="http://other.example").status_code == 403
-    assert admin.get("/", environ_overrides={"REMOTE_ADDR": "192.0.2.1"}).status_code == 403
-    monkeypatch.setenv("CFOR_AUTH_SECURE", "1")
-    secure = web.create_app(site.accounts).test_client()
-    assert secure.get("/login", base_url="http://localhost").status_code == 403
-    page = secure.get("/login")
-    cookie = page.headers["Set-Cookie"]
-    assert all(s in cookie for s in ("cfor_session=", "Secure", "HttpOnly", "SameSite=Lax"))
-    assert b"name=\"csrf_token\"" in page.data
-    assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
-    assert page.headers["Referrer-Policy"] == "no-referrer"
-    monkeypatch.setenv("CFOR_SECRET_KEY", "short")
-    with pytest.raises(AccountError):
-        web.create_app(site.accounts)
-    with sqlite3.connect(site.accounts.path) as db:
-        db.execute("PRAGMA user_version=99")
-    for path in ("/", "/login"):
-        error = admin.get(path)
-        assert error.status_code == 503 and str(site.accounts.path).encode() not in error.data
-
-
-def test_login_csrf_duplicate_fields_logout_and_replay(site, admin):
-    client = site.app.test_client()
-    client.get("/login")
-    assert client.post("/login", data={"username": "owner", "password": site.password}).status_code == 403
-    fail = submit(client, "/login", username="owner", password="incorrect")
-    assert fail.status_code == 401 and b"Sign-in failed" in fail.data and b"incorrect" not in fail.data
-    assert client.get("/login?username=owner").status_code == 400
-    for rule in site.app.url_map.iter_rules():
-        if "POST" in rule.methods:
-            path = re.sub("<[^>]+>", "example", rule.rule)
-            assert admin.post(path, data={"csrf_token": token(client)}).status_code == 403, rule
-    assert admin.post("/logout", json={"csrf_token": token(admin)}).status_code == 415
-    assert submit(admin, "/logout?a=1").status_code == 400
-    assert admin.get("/?a=1&a=2").status_code == 400
-    assert admin.post("/accounts", data=MultiDict([
-        ("csrf_token", token(admin)), ("role", "Admin"), ("role", "User")
+def test_secure_cookies_origin_csrf_and_duplicate_form_fields(site):
+    user = site.user
+    result = site.app.test_client().get(CASES, headers=user.headers, base_url=MOUNT)
+    cookie = result.headers["Set-Cookie"]
+    assert all(s in cookie for s in ("cfor_session=", "Secure", "HttpOnly", "SameSite=Lax", "Path=/cfor/"))
+    assert "Domain=" not in cookie and set(user.session()) == {"state", "csrf"}
+    assert "no-store" in result.headers["Cache-Control"]
+    assert ORIGIN + "/usermgr/account" in result.text and ORIGIN + "/usermgr/signout" in result.text
+    assert 'href="/cfor/static/' in result.text
+    token = user.session()["csrf"]
+    for origin in ("", "null", "https://other.test"):
+        assert user.post("/ask/cancel", origin=origin).status_code == 403
+    assert user.post("/ask/cancel", data={"csrf_token": [token, token]}).status_code == 403
+    assert user.post("/ask/cancel", data=MultiDict([
+        ("csrf_token", token), ("job", "first"), ("job", "second")
     ])).status_code == 400
-    assert admin.post("/logout", data={"csrf_token": [token(admin)] * 2}).status_code == 403
-    old = admin.get_cookie("cfor_session").value
-    assert submit(admin, "/logout").location == "/login"
-    client.set_cookie("cfor_session", old)
-    assert client.get("/").location == "/login"
+    assert user.post("/ask/cancel?q=1").status_code == 400
+    assert user.get(CASES + "?id=1&id=2").status_code == 400
+    assert user.client.post("/ask/cancel", headers={**user.headers, "Origin": ORIGIN},
+                            base_url=MOUNT, json={"csrf_token": token}).status_code == 415
 
 
-def test_user_permissions_and_revocation(site, admin, monkeypatch):
-    user, password = add_user(site, admin, "author")
-    assert user.get("/accounts").status_code == 403
-    assert b'href="/accounts"' not in user.get("/").data
-    assert b'href="/accounts"' in admin.get("/").data
-    for path in ("/accounts", "/refresh", "/investigations/workspace"):
-        assert submit(user, path, action="role", role="Admin", username="author").status_code == 403
-    assert b'name="model"' in admin.get("/query/ask_database").data
-    assert b'name="model"' not in user.get("/query/ask_database").data
+def test_role_permissions_and_query_allowlists(site, monkeypatch):
+    user, admin = site.user, site.admin
+    assert user.post(SWITCH, workspace="shared").status_code == 403
+    assert user.post("/refresh").status_code == 403
+    assert admin.post("/refresh").status_code == 302
+    assert 'name="model"' in admin.get("/query/ask_database").text
+    assert 'name="model"' not in user.get("/query/ask_database").text
     assert set(web.ICONS) == web.USER_QUERIES
     monkeypatch.setitem(web.REGISTRY, "other", SimpleNamespace(META={"name": "Extra test plugin"}))
-    assert b"Extra test plugin" in admin.get("/").data
-    assert b"Extra test plugin" not in user.get("/").data
+    assert "Extra test plugin" in admin.get("/").text
+    assert "Extra test plugin" not in user.get("/").text
     assert user.get("/query/other").status_code == 403
     for path in ("/select", "/run", "/export"):
-        assert submit(user, path, qkey="other").status_code == 403
+        assert user.post(path, qkey="other").status_code == 403
     for path in ("/query/ask_database", "/export", "/run"):
-        assert submit(user, path, qkey="ask_database", model="other").status_code == 403
-    assert submit(user, "/query/ask_database", qkey="saved_findings").status_code == 400
-    assert submit(user, "/ask/cancel", owner="other").status_code == 400
-    assert submit(admin, "/accounts", action="disable", username="author").status_code == 303
-    assert user.get("/").location == "/login"
-    assert site.accounts.login("author", password, "local") is None
-    assert submit(admin, "/accounts", action="enable", username="author").status_code == 303
-    assert user.get("/").location == "/login"
-    assert sign_in(site, "author", password).get("/").status_code == 200
+        assert user.post(path, qkey="ask_database", model="other").status_code == 403
+    assert user.post("/query/ask_database", qkey="saved_findings").status_code == 400
+    assert user.post("/ask/cancel", owner="other").status_code == 400
 
 
-def test_private_reviews_reports_exports_and_role_changes(site, admin, tmp_path):
-    review_store.create_investigation("Existing admin case", "Old material")
-    user, password = add_user(site, admin, "alice")
-    other, _ = add_user(site, admin, "bob")
-    assert b"Old material" in admin.get("/investigations").data
-    assert b"Old material" not in user.get("/investigations").data
-    source = "investigation_patterns"
-    payload = {"pattern_type": "Review example"}
-    fid = review_store.stable_finding_id(source, payload)
-    case = "/investigations/" + review_store.investigation_key("Personal")
-    save = dict(source_module=source, finding_id=fid, investigation_name="Personal",
-                finding_json=json.dumps(payload), notes="confidential-note")
-    assert submit(user, "/reviews/save", **save).location.startswith(case)
-    assert b"confidential-note" in user.get(case).data
+def test_history_new_writes_and_cross_user_denials(site):
+    user, admin, other = site.user, site.admin, site.other
+    case = CASES + "/" + review_store.investigation_key("Historic")
+    assert "shared admin notes" in admin.get(CASES).text
+    assert "shared admin notes" not in user.get(CASES).text
+    assert "old private note" in user.get(case).text
+    assert "old brief" in user.get(case + "/report").text
+    assert "Evidence for Historic" in user.get(case + "/evidence.csv").text
+    old = finding("Historic", "unwanted")
     for outsider in (admin, other):
         for suffix in ("", "/report", "/evidence.csv"):
             assert outsider.get(case + suffix).status_code == 404
-        assert submit(outsider, f"/reviews/{fid}/ai-brief").status_code == 404
-        assert submit(outsider, f"/reviews/{fid}/update", **save).status_code == 400
-        assert b"confidential-note" not in outsider.get("/query/saved_findings").data
-        assert b"confidential-note" not in submit(outsider, "/export", qkey="saved_findings").data
-    assert b"confidential-note" in submit(user, "/export", qkey="saved_findings").data
-    assert submit(other, "/reviews/save", **dict(save, notes="another-note")).status_code == 302
-    assert b"another-note" not in user.get(case).data
-
-    assert submit(admin, "/accounts", username="alice", action="role", role="Admin").status_code == 303
-    assert user.get(case).location == "/login"
-    user = sign_in(site, "alice", password)
-    assert b"Old material" in user.get("/investigations").data
-    stale = token(user)
-    assert submit(user, "/investigations/workspace", workspace="personal").status_code == 303
-    assert user.post("/reviews/save", data={**save, "csrf_token": stale}).status_code == 403
-    assert b"confidential-note" in user.get(case).data
-    assert b"Old material" not in user.get("/investigations").data
-
-    # A restored account store must find its workspace. A new store with the
-    # same names and numeric account IDs must not inherit private reviews.
-    restored = Store(tmp_path / "restored", "cfor")
-    site.accounts.snapshot(restored)
-    site.app.extensions["accounts"] = restored
-    user = sign_in(site, "alice", password)
-    submit(user, "/investigations/workspace", workspace="personal")
-    assert b"confidential-note" in user.get(case).data
-    fresh = Store(tmp_path / "fresh", "cfor")
-    fresh.initialize("owner", site.password)
-    site.app.extensions["accounts"] = fresh
-    new_admin = sign_in(site, "owner", site.password)
-    replacement, _ = add_user(site, new_admin, "alice")
-    assert replacement.get(case).status_code == 404
+        assert outsider.post(f"/reviews/{old['finding_id']}/ai-brief").status_code == 404
+        assert outsider.post(f"/reviews/{old['finding_id']}/update", **old).status_code == 400
+        assert "old private note" not in outsider.get("/query/saved_findings").text
+        assert "old private note" not in outsider.post("/export", qkey="saved_findings").text
+    new = finding("New finding", "confidential")
+    assert user.post("/reviews/save", **new).status_code == 302
+    assert "confidential" in user.post("/export", qkey="saved_findings").text
+    assert other.post("/reviews/save", **dict(new, notes="another-note")).status_code == 302
+    assert "another-note" not in user.get("/query/saved_findings").text
+    assert admin.post(SWITCH, workspace="personal").status_code == 303
+    assert admin.get(case).status_code == 404 and "shared admin notes" not in admin.get(CASES).text
+    assert admin.post("/reviews/save", **new).status_code == 302
+    assert admin.post(SWITCH, workspace="shared").status_code == 303
+    assert "confidential" not in admin.get("/query/saved_findings").text
+    assert "shared admin notes" in admin.get(CASES).text
+    with closing(sqlite3.connect(site.private)) as db:
+        assert db.execute("SELECT count(*) FROM finding_reviews").fetchone() == (2,)
 
 
-def test_shared_password_notice_and_app_specific_sessions(site, admin):
-    sibling = Store(site.accounts.path.parent, "irs990")
-    sibling.grant("owner", "Admin")
-    sibling_sid = sibling.login("owner", site.password, "local")
-    assert b"Shared account" in admin.get("/accounts").data
-    assert b"every linked app" in admin.get("/password").data
-    with admin.session_transaction() as data:
-        assert sibling.resolve(data["sid"]) is None
-    changed = secrets.token_urlsafe()
-    assert submit(admin, "/accounts", action="reset", username="owner",
-                  new_password=changed, confirm_password=changed).status_code == 400
-    assert submit(admin, "/password", current_password=site.password,
-                  new_password=changed, confirm_password=changed).location == "/login"
-    assert sibling.resolve(sibling_sid) is None
-    assert sibling.login("owner", changed, "local")
+def test_unknown_uuid_missing_database_and_outage_do_not_fall_back(site):
+    user = site.user
+    site.active = False
+    assert user.get(CASES).status_code == 403
+    site.active = True
+    assert "Historic" in user.get(CASES).text
+    uid = user.headers["X-UserMgr-Id"]
+    user.headers["X-UserMgr-Id"] = str(uuid4())
+    assert user.get(CASES).status_code == 503
+    user.headers["X-UserMgr-Id"] = uid
+    site.private.rename(site.private.with_suffix(".saved"))
+    page = user.get(CASES)
+    assert page.status_code == 503 and site.private.stem not in page.text
+    assert not site.private.exists()
 
 
-def test_user_sql_cannot_read_private_tables_paths_or_model_endpoints(site, admin, monkeypatch):
-    from cfor.queries import ask_database as ask
-    user, _ = add_user(site, admin, "reader")
-    with sqlite3.connect(common.DB_PATH) as db:
+def test_offline_operations_never_replace_missing_migrated_files(site, monkeypatch):
+    for path in (site.private, site.base):
+        path.rename(path.with_suffix(".saved"))
+        monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(path))
+        with pytest.raises(workspaces.WorkspaceError):
+            review_store.create_investigation("Should not exist")
+        assert not path.exists()
+
+
+def test_commit_is_rolled_back_on_loss_of_authorization(site, monkeypatch):
+    original = review_store._ensure_investigation
+
+    def revoke(*args, **kwargs):
+        key = original(*args, **kwargs)
+        site.active = False
+        return key
+
+    monkeypatch.setattr(review_store, "_ensure_investigation", revoke)
+    assert site.user.post("/reviews/save", **finding("Revoked", "not committed")).status_code == 403
+    site.active = True
+    assert "Revoked" not in site.user.get(CASES).text
+
+
+def test_large_review_can_commit_after_sqlite_spills_pages(site, monkeypatch):
+    connect = review_store.connect_reviews
+
+    def small_cache():
+        db = connect()
+        db.execute("PRAGMA cache_size=2")
+        return db
+
+    monkeypatch.setattr(review_store, "connect_reviews", small_cache)
+    payload = {"pattern_type": "Large", "transaction_ids": "1," * 50000}
+    result = site.user.post("/reviews/save", source_module=SOURCE, investigation_name="Attached",
+                            finding_id=review_store.stable_finding_id(SOURCE, payload),
+                            finding_json=json.dumps(payload))
+    assert result.status_code == 302
+    with closing(sqlite3.connect(site.private)) as db:
+        assert db.execute("SELECT length(transaction_ids) FROM finding_reviews "
+                          "WHERE investigation_name='Attached'").fetchone() == (100000,)
+
+
+@pytest.mark.parametrize("change", ["user", "login", "role", "workspace"])
+def test_state_rotation_clears_ask_rejects_stale_forms_and_replayed_cookie(site, change):
+    common.DB_PATH.touch()
+    browser = site.admin
+    cookie = browser.cookie()
+    before = browser.session()
+    with browser.client:
+        assert browser.get(CASES).status_code == 200
+        with runs.running(None):
+            token = runs.remember(SimpleNamespace(headers=["name"], rows=[("private",)]), runs.release())
+    assert "private" in browser.post("/export", qkey="ask_database", run_id=token).text
+    if change == "user":
+        browser.headers["X-UserMgr-Id"] = site.other.headers["X-UserMgr-Id"]
+    elif change == "login":
+        browser.headers["X-UserMgr-Session"] = secrets.token_urlsafe(32)
+    elif change == "role":
+        browser.headers["X-UserMgr-Role"] = "User"
+    else:
+        assert browser.post(SWITCH, workspace="personal").status_code == 303
+    assert browser.post("/ask/cancel", data={"csrf_token": before["csrf"], "job": "abc"}).status_code == 403
+    assert browser.get(CASES).status_code == 200
+    assert before["state"] != browser.session()["state"] and token not in runs._answers
+    assert browser.post("/export", qkey="ask_database", run_id=token).status_code == 400
+    browser.client.set_cookie("cfor_session", cookie, domain="manager.example.test", path="/cfor/")
+    assert browser.post("/ask/cancel", data={"csrf_token": before["csrf"]}).status_code == 403
+
+
+def test_user_sql_cannot_read_private_tables_paths_or_model_endpoints(site, monkeypatch):
+    user = site.user
+    with closing(sqlite3.connect(common.DB_PATH)) as db:
         db.executescript("""
             CREATE TABLE source_file_manifest(source_filename TEXT, source_path TEXT);
             INSERT INTO source_file_manifest VALUES ('public-file.csv', 'private-path');
@@ -254,25 +369,13 @@ def test_user_sql_cannot_read_private_tables_paths_or_model_endpoints(site, admi
         """)
     for field, table in (("source_path", "source_file_manifest"), ("password_hash", "identities"),
                          ("source_filename", "source_file_manifest")):
-        response = submit(user, "/query/ask_database", sql_mode="manual",
-                          manual_sql=f"SELECT {field} FROM {table} LIMIT 1")
+        response = user.post("/query/ask_database", sql_mode="manual",
+                             manual_sql=f"SELECT {field} FROM {table} LIMIT 1")
         assert response.status_code == 200
         assert b"private-path" not in response.data and b"private-hash" not in response.data
         assert (b"public-file.csv" in response.data) == (field == "source_filename")
     monkeypatch.setattr(ask, "OLLAMA_MODEL", "default")
     monkeypatch.setattr(ask, "OLLAMA_ENDPOINTS", ["http://private-endpoint.example"])
     monkeypatch.setattr(ask.urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(OSError()))
-    page = submit(user, "/query/ask_database", sql_mode="generate", question="List committee ids")
+    page = user.post("/query/ask_database", sql_mode="generate", question="List committee ids")
     assert b"private-endpoint" not in page.data and b"Ollama" in page.data
-
-
-def test_stream_stops_after_revocation(site, admin, monkeypatch):
-    with admin.session_transaction() as data:
-        sid = data["sid"]
-    actor = site.accounts.resolve(sid)
-    times = iter([0, 0.5, 1.1])
-    monkeypatch.setattr(auth, "monotonic", lambda: next(times))
-    stream = auth._guard_stream(iter([b"first", b"second"]), site.accounts, actor, sid)
-    assert next(stream) == b"first"
-    site.accounts.logout(actor)
-    assert list(stream) == []

@@ -28,5 +28,7 @@ omitted and rebuilds the derived committee-person data by default:
 .venv\Scripts\python scripts\import_statements_of_organization.py
 ```
 
-Saved investigator labels and notes default to the ignored
-`data/cfor_reviews.db` sidecar database.
+The web service requires an absolute `CFOR_REVIEWS_DB_PATH` outside the
+checkout. Offline tools still default to `data/cfor_reviews.db`. Keep the
+shared file, its adjacent `.users` directory and its `.workspaces.db` map
+together. See [investigation migration](../docs/workspace-migration.md).

@@ -23,7 +23,7 @@
 </div>
 <p class="query-intro">{{ module.META.description }}</p>
 {% if qkey == 'saved_findings' or 'review_action' in trusted_html_columns %}
-<p class="note">Investigation workspace · <a href="{{ url_for('investigations') }}">{{ 'My personal cases' if personal_reviews else 'Shared admin cases' }}</a></p>
+<p class="note">Investigation workspace · <a href="{{ url_for('investigations') }}">{{ workspace_label }}</a></p>
 {% endif %}
 {% include "_help.html" %}
 <form method="post" action="{{ url_for('query_page', qkey=qkey) }}" id="filters" class="surface query-form" data-module="{{ qkey }}">

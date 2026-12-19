@@ -2,7 +2,7 @@
 {% block content %}
 <div class="toolbar page-title">
   <div>
-    <div class="eyebrow"><a href="{{ url_for('investigations') }}">{{ 'My personal cases' if personal_reviews else 'Shared admin cases' }}</a> / {{ case.investigation.status }}</div>
+    <div class="eyebrow"><a href="{{ url_for('investigations') }}">{{ workspace_label }}</a> / {{ case.investigation.status }}</div>
     <h1>{{ case.investigation.name }}</h1>
     <p class="note">{{ case.investigation.summary or 'No scope note yet.' }}</p>
   </div>

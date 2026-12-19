@@ -1,0 +1,28 @@
+[Unit]
+Description=CFOR research console
+After=network-online.target
+
+[Service]
+User=cfor
+Group=cfor-proxy
+WorkingDirectory=/opt/cfor
+EnvironmentFile=/etc/cfor/service.env
+LoadCredential=recheck.key:/etc/cfor/recheck.key
+LoadCredential=proxy.key:/etc/cfor/proxy.key
+Environment=CFOR_RECHECK_KEY_FILE=%d/recheck.key
+Environment=CFOR_PROXY_KEY_FILE=%d/proxy.key
+RuntimeDirectory=cfor
+RuntimeDirectoryMode=0750
+UMask=0077
+# Keep one worker for UI state, active jobs, Ask answers and cancellation.
+ExecStart=/opt/cfor/.venv/bin/gunicorn --bind unix:/run/cfor/cfor.sock --umask 007 --workers 1 --threads 4 --timeout 180 --no-control-socket 'cfor.web:create_app()'
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cfor
+ReadOnlyPaths=/var/lib/cfor/reviews.db.workspaces.db
+
+[Install]
+WantedBy=multi-user.target

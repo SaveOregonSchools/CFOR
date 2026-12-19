@@ -9,6 +9,15 @@ htmlcov/
 .venv/
 venv/
 .env
+.local/
+*.migration.json
+*.key
+*.secret
+proxy-key.conf
+*.sqlite3*
+service.env
+*.db-journal
+*.db.users/
 
 # Packaging
 build/
@@ -19,7 +28,6 @@ dist/
 *.db
 *.db-shm
 *.db-wal
-accounts.sqlite3*
 /data/*
 !/data/README.md
 /imports/

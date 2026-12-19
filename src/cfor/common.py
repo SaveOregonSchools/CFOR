@@ -41,6 +41,11 @@ def connect_ro() -> sqlite3.Connection:
     except Exception:
         pass
 
+    # Keep operator scripts independent of any Flask request.
+    from flask import has_request_context
+    if has_request_context():
+        from cfor.access.web import guard_sql
+        guard_sql(conn)
     return conn
 
 

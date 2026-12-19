@@ -20,8 +20,8 @@ Recognized requests use bound SQLite queries with zero model calls. For unfamili
 
 ### Operations
 
-- Research exports use a random session-bound reference to the exact answer. Answers are limited to 500 rows and approximately 8 MiB each. Up to 64 answers and approximately 48 MiB are retained for 30 minutes per process. A restart, eviction, expired session or changed database can require a rerun. Ask uses a random process secret unless the environment supplies `CFOR_SECRET_KEY`.
-- Run one application process with enough threads to handle a cancellation request while a search is in progress. Multiple processes need shared storage or session affinity and a shared secret. Cancellation discards the response. An in-flight Ollama request may finish on the server.
+- Research exports use a random reference to the exact answer. Answers are limited to 500 rows and approximately 8 MiB each. Up to 64 answers and approximately 48 MiB are retained for 30 minutes per process. A restart, eviction, expired session or changed database can require a rerun. Results, follow-ups and cancellation belong to the current user, login, role and workspace.
+- Use one worker with enough threads to handle a cancellation while a search is in progress. Restarting rotates the application signing key and clears temporary state. Cancellation discards the response. An in-flight Ollama request may finish on the server.
 - The comparison ledger is built from the installed committee reports in process memory when first used. The test machine took about five seconds to build the indexes. Subsequent searches reuse them. An immutable database must stay unchanged while open. Stop readers before swapping database releases. The existing ledger requires no schema migration.
 - Model-assisted topic selection sends the question and topic guide. Generate SQL can send a schema guide, the question, a draft and its error. The separate optional evidence brief sends selected evidence to the configured Ollama endpoint. Use trusted endpoints. Only a bounded sample of large cases goes into a brief.
 

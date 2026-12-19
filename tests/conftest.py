@@ -1,40 +1,42 @@
-"""Opt-in login for tests that exercise the research console."""
-import secrets
+"""Isolate all test requests from installed data, credentials and configuration."""
+import os
 
 import pytest
 from flask.testing import FlaskClient
 
-from cfor.access.store import Store
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+
+
+@pytest.fixture(autouse=True)
+def private_paths(tmp_path, monkeypatch):
+    from cfor import common
+
+    monkeypatch.setattr(common, "DB_PATH", tmp_path / "campaign.db")
+    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "reviews.db"))
 
 
 @pytest.fixture
 def web(tmp_path, monkeypatch):
-    """Sign each browser in separately against this test's disposable store."""
-    directory = tmp_path / "accounts"
-    monkeypatch.setenv("CFOR_AUTH_DIR", str(directory))
-    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(tmp_path / "review" / "reviews.db"))
-    monkeypatch.setenv("CFOR_SECRET_KEY", secrets.token_urlsafe(32))
+    """Use an explicitly unrestricted, disposable standalone installation."""
     from cfor import web
+    from cfor.migrate import initialize_standalone
 
-    accounts = Store(directory, "cfor")
-    password = secrets.token_urlsafe(32)
-    accounts.initialize("researcher", password)
-    monkeypatch.setitem(web.app.extensions, "accounts", accounts)
-    monkeypatch.setitem(web.app.config, "SESSION_COOKIE_SECURE", False)
-    monkeypatch.setitem(web.app.config, "PREFERRED_URL_SCHEME", "http")
+    base = tmp_path / "standalone" / "reviews.db"
+    initialize_standalone(base)
+    monkeypatch.setenv("CFOR_REVIEWS_DB_PATH", str(base))
+    monkeypatch.setenv("CFOR_ACCESS_MODE", "standalone")
 
-    class SignedInClient(FlaskClient):
+    class LocalClient(FlaskClient):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
-            page = self.get("/login")
-            assert page.status_code == 200 and b'name="csrf_token"' in page.data
-            response = self.post("/login", data={"username": "researcher", "password": password})
-            assert response.status_code == 303
+            assert self.get("/investigations").status_code == 200
 
         def post(self, *args, data=None, **kwargs):
             with self.session_transaction() as session:
                 form = {"csrf_token": session["csrf"], **(data or {})}
             return super().post(*args, data=form, **kwargs)
 
-    monkeypatch.setattr(web.app, "test_client_class", SignedInClient)
+    instance = web.create_app()
+    instance.test_client_class = LocalClient
+    monkeypatch.setattr(web, "app", instance, raising=False)
     return web

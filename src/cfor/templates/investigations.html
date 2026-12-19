@@ -2,9 +2,9 @@
 {% block content %}
 <div class="toolbar page-title">
   <div>{{ heading('folder', 'Investigation Dashboard') }}
-    <p class="note">{% if personal_reviews %}Your personal cases, notes and exclusions are visible only to your account in CFOR.{% else %}CFOR administrators share these cases, notes and exclusions.{% endif %}</p>
+    <p class="note">{% if not current_user() %}Cases, notes and exclusions are local to this standalone installation.{% elif personal_reviews %}Your personal cases, notes and exclusions are visible only to your account in CFOR.{% else %}CFOR administrators share these cases, notes and exclusions.{% endif %}</p>
   </div>
-  {% if is_admin() %}
+  {% if current_user() and is_admin() %}
   <form method="post" action="{{ url_for('switch_workspace') }}">
     {{ csrf_field() }}
     <button type="submit" class="secondary" name="workspace" value="{{ 'shared' if personal_reviews else 'personal' }}">

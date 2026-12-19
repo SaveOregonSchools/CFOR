@@ -220,7 +220,6 @@ def cancel(job):
 
 def render_fields(form) -> str:
     f = form or {}
-    runs.owner()
     mode = f.get("sql_mode", "research")
     model = (f.get("model") or OLLAMA_MODEL).strip()
     model_field = ""
@@ -803,8 +802,18 @@ def _call_messages(messages: list[dict], model: str, *, topics=()) -> Tuple[str,
             "required": ["topic"], "additionalProperties": False,
         }
     payload = json.dumps(body).encode("utf-8")
+    if narrative and has_request_context():
+        # Evidence briefs use the same revocation checks without adopting
+        # the shorter Ask timeout or changing the model's prose settings.
+        with runs.running(None, timeout=OLLAMA_TIMEOUT * max(1, len(OLLAMA_ENDPOINTS))):
+            return _send_payload(payload, narrative, topics)
+    return _send_payload(payload, narrative, topics)
+
+
+def _send_payload(payload, narrative, topics):
     errors = []
     for endpoint in OLLAMA_ENDPOINTS:
+        runs.check(recheck=True)
         timeout = runs.remaining(OLLAMA_TIMEOUT if narrative else min(45, OLLAMA_TIMEOUT))
         result = Queue(maxsize=1)
 
@@ -818,23 +827,21 @@ def _call_messages(messages: list[dict], model: str, *, topics=()) -> Tuple[str,
                 # A malformed or truncated response must also wake the waiter.
                 out.put(("", str(exc)))
 
-        if narrative:
-            send()
-        else:
-            # A cancelled network request may finish remotely. Only this caller
-            # can read SQL or publish an answer, and it checks the shared budget.
-            worker = Thread(target=send, daemon=True)
-            worker.start()
+        # A cancelled network request may finish remotely. Only this caller
+        # can read SQL or publish an answer, and it checks the shared budget.
+        worker = Thread(target=send, daemon=True)
+        worker.start()
         while True:
             runs.check()
             try:
                 content, reason = result.get(timeout=0.1)
                 break
             except Empty:
-                if narrative or not worker.is_alive() and result.empty():
+                if not worker.is_alive() and result.empty():
                     content, reason = "", "incomplete response"
                     break
         if content:
+            runs.check(recheck=True)
             return "ok", content if topics or narrative else _clean_sql(content)
         errors.append(f"{endpoint}: {reason}")
     message = "Could not get a usable response from Ollama."
@@ -1149,8 +1156,9 @@ def run(form):
     for name in ("_ask_summary", "_ask_run"):
         f.pop(name, None)
     key = _cache_key(f)
+    cache_key = runs.owner(), key
     cached = g.get("ask_result") if has_request_context() else None
-    if cached and cached[0] == key:
+    if cached and cached[0] == cache_key:
         return cached[1], cached[2]
     mode, question, manual_sql, model, draft, record_scope, context = key
     if mode not in {"research", "generate", "manual"}:
@@ -1181,7 +1189,7 @@ def run(form):
                 raise ValueError(sql)
             headers, rows = _validated_run(question, sql, model, True, record_scope, explain=draft)
     if has_request_context():
-        g.ask_result = key, headers, rows
+        g.ask_result = cache_key, headers, rows
     return headers, rows
 
 

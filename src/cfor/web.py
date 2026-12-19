@@ -4,7 +4,6 @@ import io
 import os
 import pkgutil
 import re
-import secrets
 import sys
 import traceback
 from datetime import datetime
@@ -16,10 +15,10 @@ from urllib.parse import urlencode
 
 from flask import (
     Flask, Response, abort, current_app, redirect, render_template, request,
-    session, stream_with_context, url_for,
+    stream_with_context, url_for,
 )
 
-from cfor.access import configured_store, web as access
+from cfor.access import ConfigurationError, web as access
 
 from cfor.db_statistics import statistics
 from cfor.directory import FILTERS, ICONS, directory
@@ -77,7 +76,7 @@ def load_plugins(*, reload=False):
 def ensure_registry(*, refresh=False):
     """Discover plugins once per worker. Check for edits in debug mode."""
     global PLUGIN_FINGERPRINT, REGISTRY
-    debug = current_app.debug if current_app else app.debug
+    debug = bool(current_app and current_app.debug)
     if REGISTRY and not (debug or refresh):
         return
     with _registry_lock:
@@ -91,6 +90,8 @@ def _template_context():
     return {
         "year": datetime.now().year,
         "personal_reviews": access.personal_reviews(),
+        "workspace_label": ("Local cases" if not access.principal() else
+                            "My personal cases" if access.personal_reviews() else "Shared admin cases"),
         "organization_url": ORGANIZATION_URL,
         "source_url": SOURCE_URL,
         "license_url": LICENSE_URL,
@@ -422,13 +423,7 @@ def export():
 
 
 def switch_workspace():
-    choice = request.form.get("workspace")
-    if choice not in ("personal", "shared"):
-        abort(400)
-    session["personal_reviews"] = choice == "personal"
-    # Reject forms still open in tabs from the previous workspace.
-    session["csrf"] = secrets.token_urlsafe(32)
-    session.pop("ask_owner", None)
+    access.change_workspace(request.form.get("workspace"))
     return redirect(url_for("investigations"), 303)
 
 
@@ -465,10 +460,10 @@ def _validate_request():
             abort(403)
 
 
-def create_app(accounts=None):
+def create_app():
     instance = Flask(__name__)
     instance.context_processor(_template_context)
-    access.install(instance, accounts or configured_store(), [
+    access.install(instance, [
         ("/", "GET", home, "User"),
         ("/statistics", "GET", stats_page, "User"),
         ("/query/<qkey>", "GET POST", query_page, "User"),
@@ -491,12 +486,15 @@ def create_app(accounts=None):
     return instance
 
 
-app = create_app()
-
-
 def main() -> None:
     """Run CFOR's local development server."""
+    try:
+        app = create_app()
+    except ConfigurationError as exc:
+        raise SystemExit(str(exc)) from None
     host = os.getenv("CFOR_HOST", "127.0.0.1")
+    if app.config["CFOR_ACCESS_MODE"] != "standalone" or host not in access.LOCAL:
+        raise SystemExit("The local server requires loopback standalone mode. See docs/accounts.md.")
     port = int(os.getenv("CFOR_PORT", str(DEFAULT_PORT)))
     app.run(host=host, port=port, debug=False, use_reloader=False)
 

@@ -1,4 +1,4 @@
-"""Cooperative Ask deadlines and bounded, browser-owned Research answers."""
+"""Cooperative Ask deadlines and results private to one authorized workspace."""
 
 from collections import OrderedDict
 from contextlib import contextmanager
@@ -9,15 +9,15 @@ from secrets import token_urlsafe
 from threading import Event, Lock
 from time import monotonic
 
-from flask import has_request_context, session
+from flask import has_request_context
 
 from cfor.common import current_db_path
-
 
 TIMEOUT = 90
 MAX_ROWS = 500
 MAX_BYTES = 8 * 1024 * 1024
 TTL = 1800
+RECHECK_SECONDS = 1
 _answers = OrderedDict()
 _jobs = {}
 _lock = Lock()
@@ -25,7 +25,27 @@ _current = ContextVar("ask_job", default=None)
 
 
 def owner():
-    return session.setdefault("ask_owner", token_urlsafe(24)) if has_request_context() else None
+    if not has_request_context():
+        return None  # Offline research never saves or reuses browser answers.
+    from cfor.access import web as access
+
+    state = access.state_id()
+    if not state:
+        raise ValueError("Reload this page before searching.")
+    return state
+
+
+def invalidate(state_id):
+    """Forget results and stop outstanding work, including jobs with no client ID."""
+    if not state_id:
+        return
+    with _lock:
+        for (state, _), job in _jobs.items():
+            if state == state_id:
+                job.cancelled.set()
+        for token, entry in list(_answers.items()):
+            if entry[2] == state_id:
+                del _answers[token]
 
 
 def release():
@@ -38,19 +58,40 @@ def release():
 class Job:
     deadline: float
     cancelled: Event
+    state: str | None
+    recheck_at: float
 
 
-def stopped():
+def stopped(*, recheck=False):
+    """Also used as SQLite's progress handler. Never authorize under _lock."""
     job = _current.get()
-    return bool(job and (job.cancelled.is_set() or monotonic() >= job.deadline))
+    if not job:
+        return False
+    now = monotonic()
+    if job.cancelled.is_set() or now >= job.deadline:
+        return True
+    if job.state and (recheck or now >= job.recheck_at):
+        from cfor.access import web as access
+
+        try:
+            active = access.still_active() and access.state_id() == job.state
+        except Exception:
+            # An unavailable authorizer must interrupt SQL just like revocation.
+            active = False
+        if not active:
+            invalidate(job.state)
+            return True
+        job.recheck_at = monotonic() + RECHECK_SECONDS
+    return job.cancelled.is_set() or monotonic() >= job.deadline
 
 
-def check():
+def check(*, recheck=False):
     job = _current.get()
-    if job and job.cancelled.is_set():
+    if not stopped(recheck=recheck):
+        return
+    if job.cancelled.is_set():
         raise ValueError("Search cancelled. No answer was saved.")
-    if job and monotonic() >= job.deadline:
-        raise ValueError("Ask timed out. Try a smaller date range or a specific filer.")
+    raise ValueError("Ask timed out. Try a smaller date range or a specific filer.")
 
 
 def remaining(seconds):
@@ -60,9 +101,11 @@ def remaining(seconds):
 
 
 @contextmanager
-def running(job_id):
-    key = (owner(), job_id) if job_id and has_request_context() else None
-    job = Job(monotonic() + TIMEOUT, Event())
+def running(job_id, *, timeout=None):
+    state = owner()
+    key = (state, job_id or object()) if state else None
+    now = monotonic()
+    job = Job(now + (TIMEOUT if timeout is None else timeout), Event(), state, now + RECHECK_SECONDS)
     if key:
         with _lock:
             if key in _jobs:
@@ -80,8 +123,11 @@ def running(job_id):
 
 
 def cancel(job_id):
+    state = owner()
+    if not state or not job_id:
+        return False
     with _lock:
-        job = _jobs.get((owner(), job_id))
+        job = _jobs.get((state, job_id))
         if job:
             job.cancelled.set()
         return job is not None
@@ -102,7 +148,10 @@ def read(cursor):
 
 
 def remember(answer, stamp):
-    check()
+    job = _current.get()
+    if not job or not job.state:
+        raise ValueError("Only an active browser search can save an answer.")
+    check(recheck=True)
     if release() != stamp:
         raise ValueError("The database changed during this search. Run it again.")
     size = len(repr(answer).encode())
@@ -110,7 +159,10 @@ def remember(answer, stamp):
         raise ValueError("Result too large. Try a smaller selection.")
     token = token_urlsafe(24)
     with _lock:
-        _answers[token] = (monotonic(), size, owner(), stamp, answer)
+        # Invalidation can race the check or size calculation above.
+        if job.cancelled.is_set():
+            raise ValueError("Search cancelled. No answer was saved.")
+        _answers[token] = (monotonic(), size, job.state, stamp, answer)
         while (len(_answers) > 64 or sum(item[1] for item in _answers.values()) > 48 * 1024 * 1024
                or next(iter(_answers.values()))[0] < monotonic() - TTL):
             _answers.popitem(last=False)
