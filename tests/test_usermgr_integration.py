@@ -63,14 +63,26 @@ def _submit(browser, path, form, **data):
         data={"csrf": _token(form, "csrf"), **data},
     )
     assert result.status_code == 303
+    return result
 
 
 def _login(manager, name, password, factor):
     import pyotp
 
     browser = manager.test_client()
-    _submit(browser, "login", browser.get("/usermgr/login"), username=name,
-            password=password, otp=pyotp.TOTP(factor).now())
+    login = browser.get("/usermgr/login")
+    totp = pyotp.TOTP(factor)
+    if 'name="otp"' in login.text:
+        # Older pinned UserMgr revisions collect both factors on one form.
+        result = _submit(browser, "login", login, username=name, password=password, otp=totp.now())
+    else:
+        challenge = _submit(browser, "login", login, username=name, password=password)
+        assert challenge.location == "/usermgr/login/code"
+        assert browser.get("/usermgr/").location == "/usermgr/login"
+        code_form = browser.get(challenge.location)
+        assert 'name="otp"' in code_form.text
+        result = _submit(browser, "login/code", code_form, otp=totp.now())
+    assert result.location == "/usermgr/"
     return browser
 
 
