@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-900 0 3600 250">
+  <title>Oregon campaign finance at sunset</title>
+  <desc>A checked ballot, an Oregon ballot box and gold coins above the Willamette River and Portland’s St. Johns Bridge.</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#125676"/><stop offset=".35" stop-color="#49a1af"/>
+      <stop offset=".65" stop-color="#ffdaa0"/><stop offset="1" stop-color="#fff0bf"/>
+    </linearGradient>
+    <radialGradient id="sunset">
+      <stop stop-color="#ffcf81"/><stop offset=".32" stop-color="#ffcf81" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#ffdb97" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="river" x2="0" y2="1">
+      <stop stop-color="#62a7aa"/><stop offset="1" stop-color="#19677e"/>
+    </linearGradient>
+    <linearGradient id="hills" x2=".15" y2="1">
+      <stop stop-color="#206783"/><stop offset="1" stop-color="#459e9e"/>
+    </linearGradient>
+    <linearGradient id="shade" gradientUnits="userSpaceOnUse" x1="500" x2="1090">
+      <stop stop-color="#102b48"/><stop offset=".37" stop-color="#103453"/>
+      <stop offset=".6" stop-color="#103453" stop-opacity=".82"/>
+      <stop offset=".86" stop-color="#0d4566" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#125978" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".18" y2="1">
+      <stop stop-color="#ffe6a2"/><stop offset=".45" stop-color="#ffca68"/><stop offset="1" stop-color="#e9a33b"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#aa641d"/><stop offset=".25" stop-color="#d6902c"/>
+      <stop offset=".72" stop-color="#bc7421"/><stop offset="1" stop-color="#874819"/>
+    </linearGradient>
+    <linearGradient id="box" x2=".1" y2="1">
+      <stop stop-color="#0b4961"/><stop offset="1" stop-color="#063248"/>
+    </linearGradient>
+    <path id="fir" d="M0-100-3-83-8-73-4-75-12-60-5-63-16-46-8-49-19-32-11-35-24-17-15-20-26-5-2-9-2 0H2V-9L25-6 14-21 23-17 10-36 18-32 8-50 16-46 5-63 12-60 4-75 8-73 3-84Z"/>
+    <g id="grove">
+      <use xlink:href="#fir" transform="scale(.54 .84)"/>
+      <use xlink:href="#fir" transform="translate(14) scale(.51 .6)"/>
+      <use xlink:href="#fir" transform="translate(28) scale(.64 .96)"/>
+      <use xlink:href="#fir" transform="translate(42) scale(.5 .66)"/>
+      <use xlink:href="#fir" transform="translate(56) scale(.6 .78)"/>
+      <use xlink:href="#fir" transform="translate(74) scale(.7 1.07)"/>
+      <use xlink:href="#fir" transform="translate(93) scale(.6 .72)"/>
+    </g>
+    <g id="forest">
+      <use xlink:href="#grove"/><use xlink:href="#grove" transform="translate(106) scale(1 .79)"/>
+      <use xlink:href="#grove" transform="translate(208) scale(1 .95)"/>
+      <use xlink:href="#grove" transform="translate(311) scale(1 .69)"/>
+    </g>
+    <!-- Pointed arches, twin pinnacles and stepped piers of the St. Johns Bridge. -->
+    <g id="tower" fill="#0e4860">
+      <path fill-rule="evenodd" d="M-18 2V-8H-14L-11-109V-117L-9-135-7-117V-114H-2L0-118 2-114H7V-117L9-135 11-117V-109L14-8H18V2ZM-7-42H7V-80Q7-89 0-96Q-7-89-7-80ZM-8-8H8Q8-18 0-23Q-8-18-8-8ZM-8-31V-21L-2-27ZM8-31V-21L2-27Z"/>
+      <path stroke="#64a1a5" stroke-width="1.8" d="M-6-108v5m4-5v5m4-5v5m4-5v5"/>
+      <path fill="#ffdfa0" opacity=".6" d="M11-111l3 103h-1zM-7-80q0-9 7-16-6 8-6 16v38h-1z"/>
+    </g>
+    <g id="coin">
+      <path fill="url(#rim)" d="M-24 0v8a24 6 0 0 0 48 0V0Z"/>
+      <path fill="#f8b744" d="M-24 6a24 6 0 0 0 48 0v1.8a24 6 0 0 1-48 0Z"/>
+      <ellipse rx="24" ry="6.5" fill="url(#gold)"/>
+      <ellipse rx="21" ry="5" cy=".4" fill="#f8c568"/>
+    </g>
+  </defs>
+
+  <!-- The wide margins keep the artwork centered on large displays. -->
+  <path fill="url(#sky)" d="M-900 0H2700V250H-900Z"/>
+  <ellipse fill="url(#sunset)" cx="1248" cy="122" rx="235" ry="146"/>
+  <circle fill="#ffe5a5" cx="1248" cy="111" r="38"/>
+  <path fill="#fff2c5" opacity=".57" d="M844 66l82-5 25 3 46 2Zm139 19 48-3 17 1 38-5 65 7Zm142-34 49-4 13 1 16-3 53 6Zm316-29 45-1 32-5 17 3 29 3Z"/>
+  <path fill="none" stroke="#104f66" stroke-width="2.4" stroke-linecap="round" d="M1073 42q5-2 10 4 4-6 10-5m12-13q4-1 8 4 4-5 8-4m12 22q4-1 7 3 3-4 7-3"/>
+
+  <!-- Rolling hills along the Willamette. -->
+  <path fill="#5b969c" d="M600 85 767 74 848 102 891 101 977 132 1023 115 1054 109 1065 111 1081 107 1134 130 1167 129 1198 119 1239 128 1266 116 1313 126 1400 92 1600 93V180H600Z"/>
+  <path fill="url(#hills)" d="M520 92 690 64 767 71 851 96 884 98 905 106 934 110 995 138 1080 131 1119 135 1150 146 1212 145 1272 115 1306 112 1340 98 1357 100 1410 88 1421 92 1467 84 1547 92 1632 64 1870 71V179H520Z"/>
+  <path fill="#19617a" d="M566 90 808 103 853 127 891 125 921 141 951 141 1014 161 1070 169 1104 181H552ZM1130 178 1213 157 1256 153 1320 131 1412 111 1456 116 1517 93 1587 108 1668 72 1830 81V181Z"/>
+  <use xlink:href="#forest" fill="#19617a" transform="translate(1208 165) skewY(-15) scale(.55 .12)"/>
+  <path fill="url(#river)" d="M600 177H1590V250H600Z"/>
+  <path fill="#f6cd88" d="m972 177 301 1-67 4-89-1 47 4 78 1-58 3-61 1-51-2-54-1 80-4Zm39 16 95-2 66 2-53 2 18 2-82 1 28-3Zm52 10 44-3 67 1-66 4Zm18 5 46-1 29 2-33 2Z"/>
+  <path fill="#b0d0c2" d="m913 185 72-1 42 3-59-1Zm226 7 96-1 25 2-63 1Zm-133 14 40-2 18 2Zm-7 12 109-1 34 2Z"/>
+
+  <!-- Bridge and reflections. -->
+  <path fill="#1e6574" opacity=".52" d="M937 179h36l-2 6-7 2 4 2-24 1 5-3-10-2Zm10 14h19l-4 4 5 1-23 2Zm195-15h26l-3 5-17 1 4 3-11-3 10-1Zm1 11 24-2-13 5 9 2-13 2-5-3Z"/>
+  <g stroke="#104d64" fill="none">
+    <path stroke-width="2.6" d="M768 151Q878 139 947 69M962 69Q1055 178 1149 94M1162 94Q1204 147 1305 160"/>
+    <path stroke-width="1.6" d="M784 153Q862 151 945 85M964 85Q1056 183 1148 106M1163 106Q1210 153 1292 162"/>
+    <path stroke-width="1.25" d="M829 139V145M842 135V145M855 130V145M868 124V144M881 118V144M894 111V144M907 102V143M920 93V143M933 82V143
+      M975 83V142M988 96V142M1001 106V142M1014 115V143M1027 122V143M1040 126V143M1053 129V143M1066 131V143M1079 130V143M1092 127V144M1105 123V144M1118 116V145M1131 108V145M1144 98V145
+      M1174 107V148M1186 117V149M1198 126V150M1210 133V151M1222 138V153M1234 143V154M1246 147V155M1258 151V156M1270 154V157M1282 156V159M1294 158V160"/>
+  </g>
+  <use xlink:href="#tower" transform="translate(955 177)"/>
+  <use xlink:href="#tower" transform="translate(1155 177) scale(.76)"/>
+  <path fill="#0c435a" d="M766 146Q979 136 1156 144L1305 159V166L1155 153Q966 145 766 157Z"/>
+  <path stroke="#669e9d" fill="none" d="M976 141q91-1 179 3l111 11"/>
+  <!-- Fir-covered banks. -->
+  <g fill="#0d4961">
+    <path d="M650 151 826 132 943 179H650ZM1192 181 1243 161 1318 144 1442 116 1561 119 1767 84V196Z"/>
+    <use xlink:href="#forest" transform="translate(1209 180) skewY(-15) scale(.65 .22)"/>
+    <use xlink:href="#forest" transform="translate(1490 133) skewY(-9) scale(.83 .42)"/>
+  </g>
+  <g fill="#0b3c53">
+    <path d="M580 88 796 136 863 162 961 195 1040 211 1090 233 590 250ZM1266 211 1384 161 1536 152 1681 87 1880 92V250H1266Z"/>
+    <use xlink:href="#forest" transform="translate(759 135) skewY(21) scale(.64 .49)"/>
+    <use xlink:href="#forest" transform="translate(918 188) skewY(18) scale(.55 .28)"/>
+    <use xlink:href="#forest" transform="translate(1243 216) skewY(-20) scale(.68 .37)"/>
+    <use xlink:href="#grove" transform="translate(1516 192) skewY(-19) scale(1.1 .9)"/>
+  </g>
+  <g fill="#072e43">
+    <path d="M-900 100 629 116 740 156 808 188 908 212 1044 238 1107 240 1231 225 1307 207 1468 194 1617 141 1746 121 2000 100H2700V250H-900Z"/>
+    <use xlink:href="#grove" transform="translate(751 176) skewY(19) scale(1.24 1.34)"/>
+    <use xlink:href="#forest" transform="translate(843 206) skewY(11) scale(.58 .38)"/>
+    <use xlink:href="#grove" transform="translate(1235 230) skewY(-14) scale(1.1 .57)"/>
+    <use xlink:href="#forest" transform="translate(1530 195) skewY(-14) scale(1.35 .88)"/>
+    <use xlink:href="#fir" transform="translate(1572 169) scale(1.04 1.16)"/>
+    <use xlink:href="#fir" transform="translate(1616 182) scale(1.6 1.75)"/>
+    <use xlink:href="#grove" transform="translate(1642 180) scale(1.65 1.88)"/>
+    <use xlink:href="#forest" transform="translate(1798 168) scale(2.6 3.2)"/>
+    <path d="M1730 136 1794 92 1870 110 1980 60 2044 65 2110 0H2700V180H1730Z"/>
+  </g>
+  <path fill="url(#shade)" d="M-900 0H1090V250H-900Z"/>
+  <path fill="#06263a" d="M1088 250 1220 232 1302 222 1450 205 1522 198 1656 156 1832 135 1977 220 2114 250Z"/>
+
+  <!-- A ballot and the Oregon outline on the front of the box. -->
+  <path fill="#062438" d="M1342 220 1497 202 1584 227 1472 236Z"/>
+  <path fill="url(#box)" d="M1342 123 1456 129V224L1342 220Z"/>
+  <path fill="#052c42" d="M1456 129 1498 108V206L1456 224Z"/>
+  <path fill="#17647a" d="M1342 130 1456 136V140L1342 134Z"/>
+  <path fill="#0d435b" d="M1456 136 1498 115V119L1456 140Z"/>
+  <path fill="#459aa1" d="M1342 123 1383 103 1498 108 1456 129Z"/>
+  <path fill="#81c1b7" d="M1342 123 1383 103 1498 108 1384 104 1346 123 1456 129Z"/>
+  <path fill="#042a42" d="M1381 116 1391 111 1461 114 1450 119Z"/>
+  <path fill="#fff1ce" d="M1390 116 1416 42 1468 54 1447 118.4Z"/>
+  <path fill="#f3d89d" d="M1390 116 1416 42 1418 42.5 1393 116Z"/>
+  <g transform="matrix(.97 .22 -.31 .94 1419 65)" fill="none">
+    <path stroke="#41999e" stroke-width="3" d="M0 0H29V29H0Z"/>
+    <path stroke="#0c7790" stroke-width="5.4" d="M6 12 14 20 32-5"/>
+  </g>
+  <g transform="translate(1358 147) skewY(2.7)">
+    <path fill="#ffca70" d="M11 1 16 1 19 3 22 3 24 6 24 10 27 12 32 12 35 10 41 11 45 9 51 10 56 8 63 8 65 6 82 6 83 9 86 11 84 16 80 21 81 23 78 27 79 29 82 29 81 38 81 61H2L1 58 3 54 1 52 2 47 5 42 6 36 8 32 7 31 10 23 10 19 12 13 10 12 12 7Z"/>
+    <path fill="#12475b" d="m23 14 1.35 3 3.32.36-2.48 2.28.69 3.29L23 21.25l-2.88 1.68.69-3.29-2.48-2.28 3.32-.36Z"/>
+  </g>
+
+  <!-- Two stacks of contributions and an upright dollar coin. -->
+  <ellipse cx="1514" cy="224" rx="70" ry="7" fill="#041f32"/>
+  <use xlink:href="#coin" x="1522" y="203"/>
+  <use xlink:href="#coin" x="1522" y="194"/>
+  <use xlink:href="#coin" x="1522" y="185"/>
+  <use xlink:href="#coin" x="1522" y="176"/>
+  <use xlink:href="#coin" x="1522" y="167"/>
+  <use xlink:href="#coin" x="1522" y="158"/>
+  <use xlink:href="#coin" x="1486" y="211"/>
+  <use xlink:href="#coin" x="1486" y="202"/>
+  <use xlink:href="#coin" x="1486" y="193"/>
+  <g transform="translate(1550 201)">
+    <circle cx="-3" r="25" fill="#92541d"/>
+    <circle r="25" fill="url(#gold)"/>
+    <circle r="21.8" fill="none" stroke="#c17e29" stroke-width="1.7"/>
+    <path stroke="#95571e" fill="none" stroke-width="4.3" d="M0-16V-10M0 10V16M7-7C4-12-7-12-7-5S7-2 7 5C7 12-4 12-8 7"/>
+  </g>
+</svg>

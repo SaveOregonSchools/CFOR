@@ -94,7 +94,12 @@ button { border: 0; padding: 0; background: none; font-weight: 600; }
 
 /* Directory */
 .panorama {
-  background: #103453 url("cascades.svg") center / max(100%, 1480px) 100% no-repeat;
+  /* Center the river on wide screens and keep the ballot inside the right edge. */
+  --scene-offset: min(0px, 50vw - 540px);
+  --title-shade: 250px;
+  background:
+    linear-gradient(90deg, #102b48ed var(--title-shade), transparent calc(var(--title-shade) + 108px)),
+    #06263a url("campaign-finance.svg") calc(50% + var(--scene-offset)) center / auto 100% no-repeat;
   color: white;
 }
 .panorama .wrap { padding-block: 36px 40px; }
@@ -470,8 +475,7 @@ tbody tr:hover td { background: #edfafc; }
   .brand-link { padding: 0; margin-left: auto; border: none; }
   .filters button span { display: none; }
   .split-view { grid-template-columns: minmax(0, 1fr); }
-  .panorama { background-position: 71% center; background-size: 1300px 100%; }
-  .search-box { width: min(470px, 100%); }
+  .search-box { width: max(360px, 48vw); }
   .query-title, .switch-query { max-width: 100%; }
 }
 @media (max-width: 730px) {
@@ -484,7 +488,7 @@ tbody tr:hover td { background: #edfafc; }
   .module-group h2 { font-size: 18px; margin-bottom: 12px; }
   .module-group { margin-top: 22px; }
   .panorama .wrap { padding-block: 30px; }
-  .panorama { background-position: 72% center; background-size: 1100px 100%; }
+  .panorama { --scene-offset: calc(50vw - 484px); }
   .workspace { padding-block: 24px 35px; }
   .panel, .case-card, .finding-card, .surface { padding: 16px; }
   .help-dialog-header, .help-dialog-body { padding-inline: 16px; }
@@ -509,9 +513,22 @@ tbody tr:hover td { background: #edfafc; }
   .brand-logo { width: 66px; height: 40px; }
   .masthead nav { justify-content: space-between; gap: 4px; }
   .masthead nav a { font-size: 13px; gap: 5px; }
-  .panorama { background-position: calc(50% - 91px) center; background-size: 960px 100%; }
-  .panorama h1 { font-size: 28px; }
-  .search-box { gap: 8px; padding-inline: 12px; }
+  .panorama {
+    --title-shade: clamp(96px, 100vw - 315px, 212px);
+    background-position: center, right -522px top;
+    background-size: auto, auto 120px;
+  }
+  .panorama .wrap { padding-block: 22px 20px; }
+  .panorama h1 {
+    display: flex;
+    align-items: center;
+    font-size: 28px;
+    max-width: 45%;
+    line-height: 1.1;
+    min-height: 62px;
+    margin-bottom: 34px;
+  }
+  .search-box { width: 100%; gap: 8px; padding-inline: 12px; }
   .search-box kbd { display: none; }
   .search-box input, .workspace :is(input, textarea, select) { font-size: 16px; }
   .search-box input { height: 46px; }
