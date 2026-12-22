@@ -1,0 +1,67 @@
+{% macro options(items, current) -%}
+  {% for value, label in items.items() %}
+    <option value="{{ value }}"{% if current == value %} selected{% endif %}>{{ label }}</option>
+  {% endfor %}
+{%- endmacro %}
+<div class="om-controls">
+  <button type="submit" hidden>Run Query</button>
+  <div class="row om-grid">
+    <label>Report<br><select name="view">{{ options(views, f.view) }}</select></label>
+    <label>Start date<br><input type="date" required name="start_date" value="{{ f.start_date }}"></label>
+    <label>End date<br><input type="date" required name="end_date" value="{{ f.end_date }}"></label>
+    <label class="om-direct">Contribution type<br>
+      <select name="subtype">{% for item in types %}<option{% if f.subtype == item %} selected{% endif %}>{{ item }}</option>{% endfor %}</select>
+    </label>
+    <label class="om-trail-only">Sending committee ID<br>
+      <input name="upstream_id" inputmode="numeric" placeholder="Any Oregon sender" value="{{ f.upstream_id }}">
+    </label>
+    <label>Recipient filer ID(s)<br><input name="filer_ids" placeholder="23800, 23799" value="{{ f.filer_ids }}"></label>
+    <label>Recipient name contains<br><input name="filer_name" value="{{ f.filer_name }}" placeholder="Committee or candidate"></label>
+    <label class="om-trail-only">Minimum earlier outside dollars<br>
+      <input name="prior_min" type="number" min="0" step="0.01" value="{{ f.prior_min }}" placeholder="Any">
+    </label>
+    <label class="om-trail-only">Minimum earlier outside share (%)<br>
+      <input name="prior_pct" type="number" min="0" max="100" step="0.01" value="{{ f.prior_pct }}" placeholder="Any">
+    </label>
+    <label class="om-direct">Contributor location<br>
+      <select name="region">
+        {{ options(regions, f.region) }}
+        <optgroup label="State, district or territory">
+          {% for code in states %}<option{% if f.region == code %} selected{% endif %}>{{ code }}</option>{% endfor %}
+        </optgroup>
+      </select>
+    </label>
+    <label class="om-direct">Contributor name contains<br>
+      <input name="contributor" value="{{ f.contributor }}" placeholder="Person or organization">
+    </label>
+  </div>
+  <p class="hint om-trail-only">Money trails use cash contributions from Oregon addresses with a sending committee ID. Earlier funding runs from the start date through the day before the transfer. Recipient filters apply only to the receiving committee.</p>
+  <div class="row om-grid om-direct">
+    <label>Contributor type<br>
+      <select name="book_type"><option value="">All types</option>
+        {% for item in books %}<option{% if f.book_type == item %} selected{% endif %}>{{ item }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="om-rank">Rank recipients by<br><select name="sort">{{ options(sort, f.sort) }}</select></label>
+    <label class="om-rank">Minimum selected dollars<br>
+      <input name="min_amount" type="number" min="0" step="0.01" placeholder="0.00" value="{{ f.min_amount }}">
+    </label>
+    <label class="om-rank">Minimum selected share (%)<br>
+      <input name="min_pct" type="number" min="0" max="100" step="0.01" placeholder="0" value="{{ f.min_pct }}">
+    </label>
+  </div>
+  <label class="om-shared"><input type="checkbox" name="shared" value="1"{% if f.shared == '1' %} checked{% endif %}> Only sources that gave to two or more recipients</label>
+  {% if focus_label %}
+    <label class="om-focus om-direct"><input type="checkbox" name="focus" value="{{ f.focus }}" checked>
+      Limit to this group · {{ focus_label }} <small>Uncheck to clear</small>
+    </label>
+  {% endif %}
+  <details class="om-more"{% if f.election or f.office or f.committee_type %} open{% endif %}>
+    <summary>Election, office and recipient committee type</summary>
+    <div class="row om-grid">{{ election_fields | safe }}</div>
+  </details>
+  <div class="om-starter">
+    <p class="hint">{% if latest %}Latest transaction in the default view <b>{{ latest }}</b>. {% endif %}Only current, complete, nondeleted records with positive amounts count.</p>
+    <button type="submit" class="secondary" name="example" value="118" formnovalidate>Try Measure 118 committees</button>
+  </div>
+</div>

@@ -18,6 +18,32 @@ def _example(title, settings, look_for):
 
 
 MODULE_HELP = {
+    "outside_money": _entry(
+        "Find the committees reporting the most out-of-state funding and inspect the receipts behind each amount.",
+        [
+            "Dates refer to the transaction, inclusive. The initial period starts January 1 of the latest year in the database. Cash and in-kind contributions have separate reports. Only positive, current, complete, nondeleted contributions count.",
+            "Outside Oregon combines other US states, DC and territories with international addresses. Miscellaneous receipts, missing geography and contradictory addresses stay unknown. Unknown dollars remain in the denominator.",
+            "A contributor filter changes the selected dollars and share. Each denominator includes all sources of the chosen contribution type for the recipient and period. Recipient ranking minimums leave the overview intact. The map and monthly chart cover all sources.",
+            "Select an amount to inspect its receipts. Exact source groups use the reported contributor name, committee ID, contributor type and location. Source and city groups can combine different people with matching information.",
+            "Money trails use the recipient’s cash report with an Oregon address and an explicit sender committee ID. Compare the sender’s receipts before that day with its funding across the full period. A dash means no qualifying receipts. Compare filings for this day checks committee reports within seven days. Use the receipt ID to find the relevant pair.",
+        ],
+        ["Comparing committees by funding share and dollars.", "Identifying out-of-state sources that contributed to multiple committees.", "Checking how much outside money a sending committee had received before a transfer."],
+        [
+            _example("Compare two committees active on Measure 118", ["Choose Try Measure 118 committees", "Rank by Share", "Open Money trails for Oregon Rebate PAC"],
+                     "Compare the rankings. Inspect the Oregon sender’s funding separately and check the linked reports."),
+            _example("Find candidates receiving substantial outside support", ["Start date 2024-01-01", "End date 2024-12-31", "Election contains 2024 General", "Office or district contains State Representative", "Minimum selected share 40"],
+                     "Check the unknown dollars and total raised. Select an outside amount to see individual filings."),
+            _example("Look for contributions from one state", ["Select Sources", "Contributor location CA", "Choose a period"],
+                     "Select the recipient count for a source to see which committees reported receiving money."),
+            _example("Trace earlier funding of a committee", ["Choose Money trails", "Recipient committee type Candidate committee", "Minimum earlier outside dollars 100000"],
+                     "Review transfers from committees with at least $100,000 in outside receipts since your start date and before the transfer day."),
+        ],
+        [
+            "Reported mailing addresses cannot establish citizenship, ultimate ownership or misconduct. A vendor’s address does not identify the source of campaign funding.",
+            "Gross amounts exclude refunds, loans and expenses. A dollar may appear at several committees. Do not add a sender’s funding to its transfer or infer that particular dollars traveled through it.",
+            "Statement filters use the latest approved registration in effect at the end of each transaction day. Missing history can omit receipts. To compare ballot campaigns, enter verified filer IDs and dates. A committee’s entire budget cannot be attributed to one race or measure.",
+        ],
+    ),
     "rapid_transfers": _entry(
         "Find A to B to C sequences using B’s own transaction dates. Compare each leg with B’s other activity.",
         [

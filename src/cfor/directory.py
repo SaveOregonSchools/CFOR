@@ -10,6 +10,7 @@ SECTIONS = {
         "ask_database": ("ask", "Ask a question in plain English or check a read-only SQL query."),
     }),
     "analysis": ("Filers and committees", {
+        "outside_money": ("outside", "Compare out-of-state funding, map contributors and follow money through Oregon committees."),
         "filer_summary": ("summary", "Review a filer’s transaction count, receipts and spending."),
         "filer_year_summary": ("calendar", "Compare each filer’s receipts and spending across years."),
         "filer_money_flow_summary": ("money", "See who paid a filer and who received money from them."),

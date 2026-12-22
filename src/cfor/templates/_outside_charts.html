@@ -1,0 +1,109 @@
+{# The selected radio exposes its own drill button. Neither chart needs a script. #}
+{% macro dollars(cents) -%}${{ '{:,.2f}'.format(cents / 100) }}{%- endmacro %}
+{% macro receipts(n) -%}{{ '{:,}'.format(n) }} {{ 'receipt' if n == 1 else 'receipts' }}{%- endmacro %}
+{% macro tick(cents) -%}
+  {% if cents >= 100000000 -%}${{ '%.1f' | format(cents / 100000000) }}M
+  {%- elif cents >= 100000 -%}${{ '%.1f' | format(cents / 100000) }}k
+  {%- else -%}${{ '%g' | format(cents / 100) }}{% endif %}
+{%- endmacro %}
+{% set map_rows = [
+  'AK -- -- -- -- -- -- -- -- -- ME',
+  '-- -- -- -- -- -- -- -- -- VT NH',
+  'WA ID MT ND MN WI MI -- NY MA RI',
+  'OR NV WY SD IA IL IN OH PA NJ CT',
+  'CA UT CO NE MO KY WV VA MD DE DC',
+  '-- AZ NM KS AR TN NC SC -- -- --',
+  '-- -- -- OK LA MS AL GA -- -- --',
+  'HI -- -- TX -- -- -- FL -- -- --',
+] %}
+{% if outside.states or outside.months %}
+{% set territories = ['AS', 'GU', 'MP', 'PR', 'VI'] | select('in', outside.states) | list %}
+{% set ranked = outside.states | dictsort | rejectattr('0', 'equalto', 'OR') | sort(attribute='1.cents', reverse=true) %}
+{% set primary = ranked[0][0] if ranked else 'OR' %}
+{% set months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split() %}
+<div class="om-charts">
+  {% if outside.states %}
+    <section class="surface om-chart" aria-labelledby="om-map-title">
+      <h3 id="om-map-title">Receipts by U.S. address</h3>
+      <div class="om-key">Less
+        <span class="om-ramp" aria-hidden="true">{% for level in range(1, 6) %}<i class="om-level-{{ level }}"></i>{% endfor %}</span>
+        More <span><i class="om-home"></i> Oregon</span><span><i class="om-empty"></i> No receipts</span>
+      </div>
+      <div class="om-map" role="radiogroup" aria-label="Select a state or territory to inspect its receipts">
+        {% for line in map_rows + [territories | join(' ')] %}
+          {% set row = loop.index %}
+          {% for code in line.split() %}
+            {% if code != '--' %}
+              {% set item = outside.states.get(code) %}
+              <div style="grid-area: {{ row }} / {{ loop.index }}">
+                {% if item %}
+                  {% set title = code ~ ' · ' ~ dollars(item.cents) ~ ' · ' ~ receipts(item.count) %}
+                  {# A square-root scale keeps small totals distinguishable. Oregon has its own key. #}
+                  {% if code != 'OR' %}
+                    {% set level = 1 + ((item.cents / ranked[0][1].cents) ** 0.5 * 5) | int %}
+                  {% endif %}
+                  <label class="om-tile {{ 'om-home' if code == 'OR' else 'om-level-' ~ [5, level] | min }}" title="{{ title }}">
+                    <input type="radio" class="sr-only" name="om-map-choice" value="{{ code }}" aria-label="{{ title }}"{% if code == primary %} checked{% endif %}>
+                    {{ code }}
+                  </label>
+                  <div class="om-picked">
+                    <div><strong>{{ code }} · {{ dollars(item.cents) }}</strong>{{ receipts(item.count) }}</div>
+                    {{ drill('View receipts', {'view':'receipts', 'state':code}, 'om-plot-action') }}
+                  </div>
+                {% else %}
+                  <span class="om-tile om-empty" title="{{ code }} · No receipts">{{ code }}</span>
+                {% endif %}
+              </div>
+            {% endif %}
+          {% endfor %}
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
+  {% if outside.months %}
+    {% set peak = outside.months | map(attribute='total') | max %}
+    <section class="surface om-chart" aria-labelledby="om-series-title">
+      <h3 id="om-series-title">Months with receipts</h3>
+      <div class="om-key">
+        <span><i class="om-away"></i> Outside Oregon</span>
+        <span><i class="om-home"></i> Oregon</span>
+        <span><i class="om-unknown"></i> Unknown</span>
+      </div>
+      <div class="om-series" role="radiogroup" aria-label="Select a month to inspect its receipts">
+        <div class="om-marks" aria-hidden="true">
+          {% for t in [peak, peak / 2, 0] %}
+            <span>{{ tick(t) }}</span>
+          {% endfor %}
+        </div>
+        <div class="om-months">
+          {% for row in outside.months %}
+            {% set month = months[row.month[5:7]|int - 1] %}
+            {% set oregon = row.total - row.outside - row.unknown %}
+            {% set title = month ~ ' ' ~ row.month[:4] ~ ' · ' ~ receipts(row.count)
+                ~ ' · ' ~ dollars(row.outside) ~ ' outside Oregon · ' ~ dollars(oregon)
+                ~ ' Oregon · ' ~ dollars(row.unknown) ~ ' unknown' %}
+            <div>
+              <label class="om-month" title="{{ title }}">
+                <input type="radio" class="sr-only" name="om-month-choice" value="{{ row.month }}" aria-label="{{ title }}"{% if loop.first %} checked{% endif %}>
+                <span class="om-bar">
+                  {% for key, cents in [('unknown', row.unknown), ('home', oregon), ('away', row.outside)] if cents %}
+                    <i class="om-{{ key }}" style="height: {{ 100 * cents / peak }}%"></i>
+                  {% endfor %}
+                </span>
+                {{ month }}<small>{{ row.month[:4] }}</small>
+              </label>
+              <div class="om-picked">
+                <div><strong>{{ month }} {{ row.month[:4] }} · {{ dollars(row.outside) }} outside</strong>
+                  {{ dollars(row.total) }} total · {{ receipts(row.count) }}
+                </div>
+                {{ drill('View month', {'view':'receipts', 'month':row.month, 'region':'all',
+                                        'focus':'', 'contributor':'', 'book_type':''}, 'om-plot-action') }}
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+    </section>
+  {% endif %}
+</div>
+{% endif %}

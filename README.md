@@ -130,6 +130,59 @@ in either advanced mode.
 See [Performance measurements and limits](docs/console-performance.md) for
 the local comparison and verification details.
 
+### Outside Money
+
+Open **Filers and committees → Outside Money**. The initial period runs
+from January 1 through the latest transaction date in the default view for
+that year. Choose **Try Measure 118 committees**, rank by share, then open
+**Money trails** for Oregon Rebate PAC. Choose **Inspect funding** for
+the sender’s contributors or **View earlier receipts** to end the search
+on the day before the transfer.
+
+- **Recipients** ranks filer IDs by selected dollars, share or count. Enter
+  verified committee IDs to compare ballot campaigns. The example uses two
+  committees linked to Measure 118 in
+  [campaign reporting](https://oregoncapitalchronicle.com/2024/09/25/oregon-rebate-measure-118-could-cost-state-at-least-1-billion-annually-legislators-hear/).
+  [Filer 23799’s statement](https://secure.sos.state.or.us/orestar/sooDetail.do?sooRsn=100896)
+  records opposition. The extract lacks comprehensive measure positions
+  and allocations. A committee’s full receipts cannot establish spending
+  on one campaign.
+- **Sources**, **States & countries** and **Cities** group contributions by
+  reported information. Select a dollar amount to inspect receipts or a
+  recipient count to compare those committees. Source groups use exact names,
+  types, locations and committee IDs. Names can be shared or vary across
+  reports. The multiple-recipient option filters the source ranking only.
+- **Timeline** compares months with receipts. The map and monthly chart
+  cover all sources for the selected recipients. Select a tile or bar to
+  inspect its receipts. An address alone cannot establish residence,
+  citizenship, ultimate funding or intent.
+- **Receipts** includes transaction and original IDs, filing links and a
+  case-saving option in the active investigation workspace. CSV includes
+  the entire matching report, dates and filters. Receipt and trail exports
+  include source filenames and line numbers when available.
+- **Money trails** follows cash contributions from Oregon addresses with
+  explicit sending committee IDs. The sender’s full-period mix can include
+  later receipts. Earlier funding filters count contributions from the start
+  date through the day before the transfer. Missing history remains unknown.
+  Each trail attaches the recipient’s report once. Never add upstream dollars
+  to the transfer amount or infer which funds financed it.
+
+The module reads the existing campaign snapshot. Cash and in-kind reports
+use separate positive, current, complete and nondeleted contributions.
+Shares use all receipts of the chosen type in the recipient and date scope,
+including miscellaneous and unknown locations. Contributor filters change
+the numerator. Outside Oregon includes other states, DC, territories and
+international addresses. Missing or conflicting geography stays unknown.
+Rankings omit recipients with no selected receipts unless requested by ID.
+Minimums apply before the preview limit and leave the overview intact.
+Refunds, loans, vendor payments and sender-side expenditures are excluded.
+Gross totals across committees can include the same money more than once.
+
+Election, office and committee-type filters use approved Statements of
+Organization in effect at the end of each transaction date. Missing history
+limits coverage. Open statements remain effective unless an expiration is
+recorded. No additional download or database rebuild is required.
+
 ## In-app module help
 
 Every query page has a **Help** button beside its title. The modal guide explains

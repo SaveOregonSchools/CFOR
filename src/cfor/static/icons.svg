@@ -45,4 +45,5 @@
   <symbol id="activity" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
   <symbol id="match" viewBox="0 0 24 24"><path d="M4 5h16M4 11h12M4 17h5m4 0 3 3 6-7"/></symbol>
   <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4.2 1.8Q12 12 12 13.5M12 17v.1"/></symbol>
+  <symbol id="outside" viewBox="0 0 24 24"><path d="M2 5l6-2 8 3 6-2v15l-6 2-8-3-6 2ZM8 3v6m0 6v3m8-12v3m0 8v4M5 12h13m-4-4 4 4-4 4"/></symbol>
 </svg>

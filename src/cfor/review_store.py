@@ -515,7 +515,9 @@ def filter_excluded_rows(rows: list[tuple], finding_id_index: int = -2) -> list[
     return [row for row in rows if row[finding_id_index] not in excluded]
 
 
-def review_action_html(source_module: str, payload: dict) -> tuple[str, str]:
+def review_action_html(
+    source_module: str, payload: dict, *, case_list_id: str = ""
+) -> tuple[str, str]:
     finding_id = stable_finding_id(source_module, payload)
     finding_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     options = "".join(
@@ -523,6 +525,10 @@ def review_action_html(source_module: str, payload: dict) -> tuple[str, str]:
         for value, label in REVIEW_LABELS.items()
     )
     action = url_for("save_review") if has_request_context() else "/reviews/save"
+    case_input = (
+        f'list="{html_escape(case_list_id)}" placeholder="Unfiled"'
+        if case_list_id else 'value="Unfiled"'
+    )
     return finding_id, f"""
       <form class="review-form" method="post" action="{html_escape(action)}">
         {access.csrf_field()}
@@ -530,7 +536,7 @@ def review_action_html(source_module: str, payload: dict) -> tuple[str, str]:
         <input type="hidden" name="source_module" value="{html_escape(source_module)}">
         <input type="hidden" name="finding_json" value="{html_escape(finding_json)}">
         <label>Label<select name="review_label">{options}</select></label>
-        <label>Investigation<input name="investigation_name" value="Unfiled" maxlength="120"></label>
+        <label>Investigation<input name="investigation_name" {case_input} maxlength="120"></label>
         <label>Notes<input name="notes" maxlength="4000" placeholder="Optional"></label>
         <button type="submit">Save</button>
       </form>

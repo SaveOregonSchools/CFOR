@@ -1,0 +1,213 @@
+{% set f = outside.filters %}
+{% set view = outside.view %}
+{% set basic = f.region == 'outside' and not f.focus and not f.contributor and not f.book_type %}
+{% set selected = 'Outside' if basic else 'Selected' %}
+{% macro drill(label, changes, css='') -%}
+  <button type="submit" name="drill" value='{{ changes|tojson }}' form="om-navigate" class="om-drill {{ css }}">{{ label }}</button>
+{%- endmacro %}
+{% macro money(value) -%}{{ '${:,.2f}'.format(value|float) if value is not none else '—' }}{%- endmacro %}
+{% macro amount(cents) -%}{{ money(cents / 100 if cents is not none else none) }}{%- endmacro %}
+{% macro number(n) -%}{{ '{:,}'.format(n or 0) }}{%- endmacro %}
+{% macro count(n, noun) -%}{{ number(n) }} {{ noun }}{{ '' if n == 1 else 's' }}{%- endmacro %}
+{% macro filing(row) -%}
+  <a class="om-filing" href="https://secure.sos.state.or.us/orestar/gotoPublicTransactionDetail.do?tranRsn={{ row.transaction_id|urlencode }}" target="_blank" rel="noopener noreferrer">#{{ row.transaction_id }} ↗</a>
+{%- endmacro %}
+{% macro recipient(row) -%}
+  <strong>{{ row.recipient }}</strong><small>Filer {{ row.filer_id }}</small>
+  {% if row.get('names_reported', 0) > 1 %}<small>{{ row.names_reported }} names in this period · latest shown</small>{% endif %}
+{%- endmacro %}
+<form method="post" action="{{ url_for('query_page', qkey=qkey) }}" id="om-navigate">
+  {{ csrf_field() }}
+  <input type="hidden" name="qkey" value="{{ qkey }}">
+  {% for key, value in f.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+</form>
+<div class="om-results">
+  <div class="toolbar om-heading">
+    <div>
+      <h2 id="result-title">{{ 'Committee money trails' if view == 'trails' else ('In-kind contributions' if f.subtype == 'In-Kind Contribution' else 'Cash contributions') }}</h2>
+      <p>{{ f.start_date }} through {{ f.end_date }}
+        {% if f.filer_ids %} · Filer IDs {{ f.filer_ids }}{% endif %}{% if f.filer_name %} · {{ f.filer_name }}{% endif %}
+        {% for key in ['committee_type', 'election', 'office'] if f[key] %} · {{ f[key] }}{% endfor %}
+      </p>
+    </div>
+    <button form="om-navigate" formaction="{{ url_for('export') }}" class="secondary">{{ icon('download') }}Export {{ outside.views[view]|lower }}</button>
+    <a href="#filters">Edit filters</a>
+  </div>
+  {% if outside.latest and f.end_date > outside.latest %}
+    <p class="report-note">The latest transaction in the default view is dated {{ outside.latest }}. The selected period extends beyond the data.</p>
+  {% endif %}
+  {% if f.filer_name %}
+    <p class="om-note">This search includes only receipts filed under names matching “{{ f.filer_name }}”. Search by filer ID alone to include name changes.</p>
+  {% endif %}
+  {% if f.filer_ids == '23800, 23799' and f.start_date == '2024-01-01' and f.end_date == '2024-12-31' %}
+    <p class="om-note">Measure 118 example · <a href="https://oregoncapitalchronicle.com/2024/09/25/oregon-rebate-measure-118-could-cost-state-at-least-1-billion-annually-legislators-hear/" target="_blank" rel="noopener noreferrer">Campaign coverage</a> links Oregon Rebate PAC to support for the measure.
+      <a href="https://secure.sos.state.or.us/orestar/sooDetail.do?sooRsn=100896" target="_blank" rel="noopener noreferrer">Filer 23799’s statement</a> records opposition. The figures cover these committees only. Individual receipts have no verified allocation to the measure.</p>
+  {% endif %}
+  <nav class="om-tabs" aria-label="Outside Money reports">
+    {% for key, label in outside.views.items() %}
+      {% if view == key %}<span aria-current="page">{{ label }}</span>
+      {% else %}{{ drill(label, {'view':key}) }}{% endif %}
+    {% endfor %}
+  </nav>
+  {% if view == 'trails' %}
+    <p class="om-note"><b>{{ count(outside.receipts, 'transfer') }} · {{ count(outside.senders, 'sending committee') }} · {{ amount(outside.total) }}</b>
+      in cash contributions from committees with Oregon addresses and reported IDs.
+      {% if f.upstream_id %}Sender ID {{ f.upstream_id }}.{% endif %}
+      {% if f.prior_min or f.prior_pct %}Senders received at least ${{ f.prior_min or '0' }} and {{ f.prior_pct or '0' }}% from outside Oregon before the transfer day.{% endif %}
+      The full period can include later receipts. These figures cannot establish which funds financed a transfer. A dash means no qualifying receipts.</p>
+  {% else %}
+    <p class="om-selection">Selected sources · <b>{{ outside.region }}</b>
+      {% if f.contributor %} · Name contains “{{ f.contributor }}”{% endif %}
+      {% if f.book_type %} · {{ f.book_type }}{% endif %}
+      {% if outside.focus %} · {{ outside.focus }}{% endif %}
+      {% if not basic %}{{ drill('Reset sources', {'region':'outside', 'focus':'', 'contributor':'', 'book_type':''}) }}{% endif %}
+    </p>
+    {% if outside.total %}
+      <div class="om-stats">
+        <div><span>All receipts</span><strong>{{ amount(outside.total) }}</strong><small>{{ count(outside.all_receipts, 'record') }} · {{ count(outside.recipients, 'recipient') }}</small></div>
+        <div class="om-highlight"><span>{{ selected }} share</span><strong>{{ '%.2f'|format(100 * outside.selected / outside.total) }}%</strong>
+          {{ drill(amount(outside.selected) ~ ' · ' ~ count(outside.receipts, 'receipt'), {'view':'receipts'}) }}</div>
+        <div><span>Other US</span><strong>{{ amount(outside.other_us) }}</strong><small>States, DC and territories</small></div>
+        <div><span>International</span><strong>{{ amount(outside.international) }}</strong><small>Reported country</small></div>
+        <div><span>Unknown</span><strong>{{ amount(outside.unknown) }}</strong><small>Included in the denominator</small></div>
+      </div>
+      <div class="om-strip" aria-hidden="true">
+        {% for key, cls in [('outside','om-away'), ('oregon','om-home'), ('unknown','om-unknown')] %}
+          <span class="{{ cls }}" style="width: {{ 100 * outside[key] / outside.total }}%"></span>
+        {% endfor %}
+      </div>
+      <div class="om-legend">
+        {% for key, label, cls in [('outside','Outside Oregon','om-away'), ('oregon','Oregon','om-home'), ('unknown','Unknown','om-unknown')] %}
+          <span><i class="{{ cls }}"></i>{{ drill(label ~ ' ' ~ amount(outside[key]), {'view':'receipts','region':key,'focus':'','contributor':'','book_type':''}) }}</span>
+        {% endfor %}
+      </div>
+      <p class="om-note">Contributor addresses describe reported locations. These are gross receipts across the selected recipients, including transfers. The same dollars may pass through several committees.</p>
+      <details class="om-plots"{% if view in ('recipients', 'geography', 'timeline') %} open{% endif %}>
+        <summary>Map and timeline · all sources for these recipients</summary>
+        {% include "_outside_charts.html" %}
+      </details>
+    {% endif %}
+  {% endif %}
+  <div class="toolbar preview-summary">
+    <h3>{{ outside.views[view] }}</h3>
+    <span>Preview contains <b>{{ rows|length }}</b> {{ 'row' if rows|length == 1 else 'rows' }} · {{ elapsed }}</span>
+    {% if more %}<span class="status-pill">More rows available in CSV</span>{% endif %}
+    {% if view == 'recipients' %}
+      <span class="om-sort">Rank by
+        {% for key, label in [('amount','Dollars'), ('share','Share'), ('count','Count')] %}
+          {% if f.sort == key %}<b>{{ label }} ↓</b>{% else %}{{ drill(label, {'sort':key}) }}{% endif %}
+        {% endfor %}
+      </span>
+    {% endif %}
+  </div>
+  {% if view == 'recipients' and (f.min_amount or f.min_pct) %}
+    <p class="om-note">Ranking only · At least ${{ f.min_amount or '0' }} and {{ f.min_pct or '0' }}% from the selected sources. The overview includes all recipients.</p>
+  {% elif view == 'sources' %}
+    <p class="om-note">{% if f.shared == '1' %}<b>Only sources with two or more recipients appear in this ranking.</b> {% endif %}Groups use the reported name, type, committee ID and location. Names can be shared or vary across reports. Unitemized groups can include many contributors.</p>
+  {% endif %}
+  {% if not rows %}
+    <p class="note">No matching records. Try a broader search or reset the filters.</p>
+  {% elif view == 'trails' %}
+    <div class="om-paths">
+    {% for r in rows %}
+      <article class="surface om-path">
+        <div class="om-nodes">
+          <div>
+            <small>Sender’s outside receipts · full period</small>
+            {% if r.upstream_total %}
+              <strong>{{ money(r.upstream_outside) }} <span>of {{ money(r.upstream_total) }}</span></strong>
+              <div class="om-meter"><i style="width: {{ r.upstream_pct }}%"></i></div>
+              <b>{{ r.upstream_pct }}% outside Oregon</b>
+            {% else %}<strong>No breakdown available</strong>{% endif %}
+          </div>
+          <div>
+            <small>Oregon-address sender · {{ r.contributor_id }}</small>
+            <strong>{{ r.contributor }}</strong>
+            {{ drill('Inspect funding', {'view':'sources', 'sender':r.contributor_id}) }}
+            {{ drill('Trace earlier transfers', {'view':'trails', 'sender':r.contributor_id, 'end_date':module.prior_day(r.date)}) if r.date > f.start_date }}
+          </div>
+          <div class="om-link">
+            <small>{{ r.date }}</small>
+            <strong>{{ money(r.amount) }}</strong>
+            {{ icon('arrow') }}
+          </div>
+          <div><small>Recipient · {{ r.filer_id }}</small><strong>{{ r.recipient }}</strong>{{ filing(r) }}
+            <form method="post" action="{{ url_for('query_page', qkey='committee_reconciliation') }}">
+              {{ csrf_field() }}
+              <input type="hidden" name="committee_id" value="{{ r.contributor_id }}">
+              <input type="hidden" name="start_date" value="{{ r.date }}">
+              <input type="hidden" name="end_date" value="{{ r.date }}">
+              <input type="hidden" name="date_tolerance" value="7">
+              <button type="submit" class="om-drill">Compare filings for this day</button>
+            </form>
+          </div>
+        </div>
+        <div class="om-foot">
+          <div>Sender’s outside receipts before {{ r.date }} within this period ·
+            {% if r.prior_total %}<b>{{ money(r.prior_outside) }}</b> of {{ money(r.prior_total) }}
+              {{ drill('View earlier receipts', {'view':'receipts','sender':r.contributor_id,'end_date':module.prior_day(r.date)}) }}
+            {% else %}—{% endif %}
+          </div>
+          {{ module.review_html(view, r)|safe }}
+        </div>
+      </article>
+    {% endfor %}
+    </div>
+  {% else %}
+    <div class="result-grid om-table" tabindex="0" role="region" aria-label="{{ outside.views[view] }} results">
+      <table>
+      {% if view in ('recipients','timeline') %}
+        <thead><tr><th>{{ 'Recipient' if view == 'recipients' else 'Month' }}</th>
+          <th>{{ selected }} dollars</th><th>{{ selected }} share</th><th>All receipts</th><th>Oregon</th><th>Unknown</th><th>Explore</th></tr></thead>
+        <tbody>
+        {% for r in rows %}
+          {% set target = {'filer_ids':r.filer_id} if view == 'recipients' else {'month':r.month} %}
+          <tr>
+            <td>{% if view == 'recipients' %}{{ recipient(r) }}{% else %}<strong>{{ r.month }}</strong>{% endif %}</td>
+            <td>{{ drill(money(r.selected), dict(target, view='receipts')) }}<small>{{ count(r.receipts, 'receipt') }}</small></td>
+            <td><strong>{{ r.selected_pct }}%</strong><div class="om-meter"><i style="width: {{ r.selected_pct }}%"></i></div></td>
+            <td>{{ drill(money(r.total), dict(target, view='receipts', region='all', focus='', contributor='', book_type='')) }}<small>{{ count(r.all_receipts, 'receipt') }}</small></td>
+            <td>{{ money(r.oregon) }}</td><td>{{ money(r.unknown) }}</td>
+            <td>{{ drill('Sources', dict(target, view='sources')) }}
+              {% if view == 'recipients' and f.subtype == 'Cash Contribution' %}{{ drill('Money trails', dict(target, view='trails')) }}{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      {% elif view == 'receipts' %}
+        <thead><tr><th>Date & filing</th><th>Contributor</th><th>Reported location</th><th>Recipient</th><th>Amount</th><th>Investigation</th></tr></thead>
+        <tbody>{% for r in rows %}
+          <tr>
+            <td>{{ r.date }}<br>{{ filing(r) }}<small>{{ r.status }}{% if r.original_id and r.original_id != r.transaction_id %} · Original #{{ r.original_id }}{% endif %}<br>Filed {{ r.filed or '—' }}</small></td>
+            <td><strong>{{ r.contributor or 'Unspecified' }}</strong><small>{{ r.contributor_type or 'Unspecified type' }}{% if r.contributor_id %} · ID {{ r.contributor_id }}{% endif %}</small></td>
+            <td>{{ r.location }}<small>{{ [r.city,r.state,r.country]|select|join(', ') }}</small></td>
+            <td>{{ recipient(r) }}</td><td><strong>{{ money(r.amount) }}</strong></td>
+            <td>{{ module.review_html(view,r)|safe }}</td>
+          </tr>
+        {% endfor %}</tbody>
+      {% else %}
+        <thead><tr><th>{{ outside.views[view] }}</th><th>{{ selected }} dollars</th><th>Receipts</th><th>Recipients</th><th>First receipt</th><th>Last receipt</th></tr></thead>
+        <tbody>{% for r in rows %}
+          {% if view == 'sources' %}
+            {% set group = ['source', r.contributor_id, r.contributor, r.contributor_type, r.place] %}
+          {% elif view == 'cities' %}{% set group = ['city', r.city, r.place] %}
+          {% else %}{% set group = ['place', r.place] %}{% endif %}
+          <tr>
+            <td>
+              {% if view == 'sources' %}
+                <strong>{{ r.contributor or 'Unspecified' }}</strong>
+                <small>{{ r.place }} · {{ r.contributor_type or 'Unspecified type' }}{% if r.contributor_id %} · ID {{ r.contributor_id }}{% endif %}</small>
+              {% elif view == 'cities' %}<strong>{{ r.city or 'Unreported city' }}</strong><small>{{ r.place }}</small>
+              {% else %}<strong>{{ r.place }}</strong><small>{{ r.location }}</small>{% endif %}
+            </td>
+            <td>{{ drill(money(r.selected), {'view':'receipts','focus':group|tojson}) }}</td>
+            <td>{{ number(r.receipts) }}</td>
+            <td>{{ drill(count(r.recipients, 'recipient'), {'view':'recipients','focus':group|tojson,'min_amount':'0.01'}) }}</td>
+            <td>{{ r.first_date }}</td><td>{{ r.last_date }}</td>
+          </tr>
+        {% endfor %}</tbody>
+      {% endif %}
+      </table>
+    </div>
+  {% endif %}
+</div>

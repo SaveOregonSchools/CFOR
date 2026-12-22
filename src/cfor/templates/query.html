@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block head %}
   <script defer src="{{ url_for('static', filename='query.js') }}"></script>
+  {% if qkey == 'outside_money' %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='outside.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='outside_charts.css') }}">
+  {% endif %}
 {% endblock %}
 {% block content %}
 <div class="query-title">
@@ -22,7 +26,7 @@
   </div>
 </div>
 <p class="query-intro">{{ module.META.description }}</p>
-{% if qkey == 'saved_findings' or 'review_action' in trusted_html_columns %}
+{% if qkey in ('saved_findings', 'outside_money') or 'review_action' in trusted_html_columns %}
 <p class="note">Investigation workspace · <a href="{{ url_for('investigations') }}">{{ workspace_label }}</a></p>
 {% endif %}
 {% include "_help.html" %}
@@ -47,7 +51,7 @@
   </div>
   <div class="toolbar actions">
     <label class="limit">Preview rows
-      <input type="number" name="_limit" value="{{ form.get('_limit', 500) }}" min="1" max="10000">
+      <input type="number" name="_limit" value="{{ form.get('_limit', 50 if qkey == 'outside_money' else 500) }}" min="1" max="10000">
     </label>
     <button type="submit">{{ icon('play') }}Run Query</button>
     {% if not sql and not form.get('_ask_run') %}
@@ -90,6 +94,9 @@
       </div>
       <pre class="sql-box">{{ sql.text }}</pre>
     {% endif %}
+    {% if outside %}
+      {% include "_outside_results.html" %}
+    {% else %}
     <div class="toolbar preview-summary">
       <h2 id="result-title">Query results</h2>
       <span>Preview contains <b>{{ rows|length }}</b> {{ 'row' if rows|length == 1 else 'rows' }} &middot; {{ elapsed }}</span>
@@ -117,6 +124,7 @@
       </div>
     {% else %}
       <p class="note">No matching records. Try a broader search or reset the filters.</p>
+    {% endif %}
     {% endif %}
   </section>
 {% endif %}

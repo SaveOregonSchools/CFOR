@@ -54,7 +54,7 @@
 <section aria-labelledby="findings-heading">
   <h2 id="findings-heading">Findings</h2>
   {% for finding in case.findings %}
-    <article class="finding-card {% if finding.excluded %}is-excluded{% endif %}">
+    <article id="finding-{{ finding.finding_id }}" class="finding-card {% if finding.excluded %}is-excluded{% endif %}">
       <div class="eyebrow"><span class="label-pill">{{ finding.review_label }}</span> &middot; {{ finding.source_module }} &middot; score {{ finding.interest_score if finding.interest_score is not none else 'not scored' }}</div>
       <h3>{{ finding.pattern_type }}</h3>
       {% if finding.review_queue %}<p><b>{{ finding.review_queue }}</b> · {{ finding.evidence_quality }}</p>{% endif %}
@@ -71,7 +71,7 @@
         <input type="hidden" name="investigation_name" value="{{ case.investigation.name }}">
         <label>Review label<select name="review_label">{% for value, label in review_labels.items() %}<option value="{{ value }}" {% if finding.review_label == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
         <label>Investigator notes<textarea name="notes" rows="3" maxlength="4000">{{ finding.notes or '' }}</textarea></label>
-        <label><span><input type="checkbox" name="excluded" value="1" {% if finding.excluded %}checked{% endif %}> Exclude this finding from active evidence and future detector results</span></label>
+        <label><span><input type="checkbox" name="excluded" value="1" {% if finding.excluded %}checked{% endif %}> Exclude this finding from active evidence{% if finding.source_module == 'outside_money' %}. Outside Money still shows the reported receipts.{% else %} and future detector results{% endif %}</span></label>
         <label>Exclusion reason<input type="text" name="exclusion_reason" maxlength="1000" value="{{ finding.exclusion_reason or '' }}" placeholder="Why should this exact result be suppressed?"></label>
         <div><button type="submit">Save review</button></div>
       </form>

@@ -8,6 +8,16 @@
   dialog.addEventListener('close', () => help.focus());
 
   const form = document.querySelector('.query-form');
+  if (form.dataset.module === 'outside_money') {
+    const table = document.querySelector('.om-table table');
+    if (table) {
+      const titles = Array.from(table.tHead.rows[0].cells, cell => cell.textContent);
+      for (const row of table.tBodies[0].rows) {
+        for (const cell of row.cells) cell.dataset.title = titles[cell.cellIndex];
+      }
+      table.classList.add('om-labeled');
+    }
+  }
   const progress = form.querySelector('.running-msg');
   const cancel = form.querySelector('#cancel-ask');
   cancel?.addEventListener('click', async () => {

@@ -139,9 +139,13 @@ def _execute_query(qkey, form):
     form["_limit"] = str(limit)
     module = REGISTRY[qkey]
     start = perf_counter()
+    outside = None
     try:
         # One extra row distinguishes a truncated preview without a COUNT query.
-        if hasattr(module, "preview"):
+        if qkey == "outside_money":
+            form = module.navigate(form)
+            headers, rows, outside = module.report(form, limit + 1)
+        elif hasattr(module, "preview"):
             headers, rows = module.preview(form, limit + 1)
         else:
             headers, rows = module.run(form)
@@ -160,6 +164,7 @@ def _execute_query(qkey, form):
         rows = [row[2:] for row in rows if len(row) > 2]
     return _render_query(
         qkey, form, headers=headers, rows=rows[:limit], more=len(rows) > limit, sql=sql,
+        outside=outside,
         elapsed=f"{elapsed:.2f} s" if elapsed >= 1 else f"{elapsed * 1000:.0f} ms",
     )
 
@@ -201,6 +206,7 @@ def save_review():
 
     source_module = (request.form.get("source_module") or "").strip()
     if source_module not in {
+        "outside_money",
         "investigation_patterns",
         "rapid_transfers",
         "contribution_clusters",
@@ -434,7 +440,7 @@ USER_QUERIES = frozenset("""
     filer_money_flow_summary entity_summary committee_transfers committee_statement_history
     committee_reconciliation investigation_patterns rapid_transfers contribution_clusters
     spending_review committee_activity_patterns coordination_patterns saved_findings
-    penalty_notices reporting_review oregon_law_review
+    penalty_notices reporting_review oregon_law_review outside_money
 """.split())
 ASK_FIELDS = {
     "question", "context", "continue", "job", "run_id", "sql_mode", "manual_sql",

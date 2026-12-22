@@ -300,6 +300,31 @@ def test_role_permissions_and_query_allowlists(site, monkeypatch):
     assert user.post("/ask/cancel", owner="other").status_code == 400
 
 
+def test_outside_money_regular_user_scope_and_export(site):
+    with closing(sqlite3.connect(common.DB_PATH)) as db:
+        db.executescript("""
+            CREATE TABLE transactions (tran_date_iso TEXT);
+            INSERT INTO transactions VALUES ('2024-01-01'), ('2024-12-31');
+        """)
+    user = site.user
+    path = "/query/outside_money"
+    assert 'href="/cfor/query/outside_money"' in user.get("/").text
+    page = user.get(path)
+    assert page.status_code == 200
+    assert 'action="/cfor/query/outside_money"' in page.text
+    assert 'formaction="/cfor/export"' in page.text
+    assert 'href="/cfor/investigations">My personal cases</a>' in page.text
+    assert user.post(path, qkey="saved_findings").status_code == 400
+    assert user.post("/export", data={"qkey": "outside_money"}).status_code == 403
+    invalid = user.post(
+        "/export", qkey="outside_money", start_date="2024-12-31", end_date="2024-01-01"
+    )
+    assert invalid.status_code == 400 and invalid.mimetype == "text/html"
+    assert 'role="alert"' in invalid.text and "Content-Disposition" not in invalid.headers
+    site.active = False
+    assert user.get(path).status_code == 403
+
+
 def test_history_new_writes_and_cross_user_denials(site):
     user, admin, other = site.user, site.admin, site.other
     case = CASES + "/" + review_store.investigation_key("Historic")
