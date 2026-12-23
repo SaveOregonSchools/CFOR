@@ -1,0 +1,28 @@
+<template id="org-trigger">
+  <button type="button" class="org-find" aria-haspopup="dialog" aria-controls="org-dialog">
+    {{ icon('search') }}<span>Find by name</span>
+  </button>
+</template>
+<dialog id="org-dialog" class="help-dialog" aria-labelledby="org-title">
+  <div class="help-dialog-shell">
+    <header class="help-dialog-header">
+      <div>
+        <div id="org-target" class="eyebrow"></div>
+        <h2 id="org-title">Find a committee</h2>
+      </div>
+      <button type="button" class="secondary" id="org-close">Close</button>
+    </header>
+    <div class="org-lookup">
+      <label for="org-query">Committee name or ID</label>
+      <input type="search" id="org-query" placeholder="Enter a name or number" maxlength="120"
+             aria-describedby="org-guide" autocomplete="off" autofocus>
+      <div id="org-guide" class="hint"></div>
+      <div id="org-type" hidden>
+        <span></span>
+        <label><input type="checkbox" id="org-all-types">Include all recipient types in this report</label>
+      </div>
+      <div id="org-status" role="status"></div>
+    </div>
+    <div id="org-matches" role="group" aria-label="Matching committees"></div>
+  </div>
+</dialog>

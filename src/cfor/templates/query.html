@@ -1,12 +1,18 @@
 {% extends "base.html" %}
 {% block head %}
   <script defer src="{{ url_for('static', filename='query.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='org_search.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='org_search.css') }}">
   {% if qkey == 'outside_money' %}
     <link rel="stylesheet" href="{{ url_for('static', filename='outside.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='outside_charts.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ranking.css') }}">
   {% endif %}
 {% endblock %}
 {% block content %}
+{% set ranking = qkey == 'outside_money' and form.get('view') == 'ranking' %}
+{% set evidence = qkey == 'outside_money' and outside and form.get('back') is mapping %}
+{% set simple = ranking or evidence %}
 <div class="query-title">
   {{ heading(glyph, module.META.name) }}
   <div class="toolbar">
@@ -25,14 +31,36 @@
     </button>
   </div>
 </div>
-<p class="query-intro">{{ module.META.description }}</p>
-{% if qkey in ('saved_findings', 'outside_money') or 'review_action' in trusted_html_columns %}
+{% if qkey == 'outside_money' %}
+{% if not evidence %}<button hidden type="submit" form="filters">Run current report</button>{% endif %}
+<div class="om-mode-row">
+  <div class="om-modes" role="group" aria-label="Outside Money view">
+    {% if simple %}
+      <span aria-current="true">Simple</span>
+      <button form="filters" type="submit" name="mode" value="advanced" formnovalidate>Advanced</button>
+    {% else %}
+      <button form="filters" type="submit" name="mode" value="simple" formnovalidate title="Keep dates, recipient IDs and committee type">Simple</button>
+      <span aria-current="true">Advanced</span>
+    {% endif %}
+  </div>
+  <p class="query-intro">{% if ranking %}Rank committees by direct outside funding or follow transfers from Oregon committees.
+  {% elif evidence %}Check the filings behind this amount. Advanced opens the full report.
+  {% else %}{{ module.META.description }}{% endif %}</p>
+</div>
+{% else %}
+  <p class="query-intro">{{ module.META.description }}</p>
+{% endif %}
+{% if (qkey in ('saved_findings', 'outside_money') and not simple) or 'review_action' in trusted_html_columns %}
 <p class="note">Investigation workspace · <a href="{{ url_for('investigations') }}">{{ workspace_label }}</a></p>
 {% endif %}
 {% include "_help.html" %}
-<form method="post" action="{{ url_for('query_page', qkey=qkey) }}" id="filters" class="surface query-form" data-module="{{ qkey }}">
+<form method="post" action="{{ url_for('query_page', qkey=qkey) }}" id="filters" class="{{ 'om-evidence' if evidence else 'surface' }} query-form{% if ranking %} om-rank-form{% endif %}" data-module="{{ qkey }}" data-search-url="{{ url_for('org_search') }}">
   {{ csrf_field() }}
   <input type="hidden" name="qkey" value="{{ qkey }}">
+  {% if evidence %}
+    {% for key, value in outside.filters.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% for key, value in form.back.items() %}<input type="hidden" name="back_{{ key }}" value="{{ value }}">{% endfor %}
+  {% else %}
   <div class="fields">
     {{ module.render_fields(form) | safe }}
     {% if module.META.get('supports_record_scope') %}
@@ -49,6 +77,7 @@
       </div>
     {% endif %}
   </div>
+  {% if not ranking %}
   <div class="toolbar actions">
     <label class="limit">Preview rows
       <input type="number" name="_limit" value="{{ form.get('_limit', 50 if qkey == 'outside_money' else 500) }}" min="1" max="10000">
@@ -57,8 +86,10 @@
     {% if not sql and not form.get('_ask_run') %}
       <button type="submit" class="secondary" formaction="{{ url_for('export') }}" formmethod="post">{{ icon('download') }}Export CSV (full result)</button>
     {% endif %}
-    <a class="clear" href="{{ url_for('query_page', qkey=qkey) }}">Reset filters</a>
+    <a class="clear" href="{{ url_for('query_page', qkey=qkey, mode='advanced') if qkey == 'outside_money' else url_for('query_page', qkey=qkey) }}">Reset filters</a>
   </div>
+  {% endif %}
+  {% endif %}
   <div class="running-msg" role="status" hidden>
     Running query…
     {% if qkey == 'ask_database' %}
@@ -66,6 +97,7 @@
     {% endif %}
   </div>
 </form>
+{% include "_org_search.html" %}
 {% if error %}
   <p class="err" role="alert" tabindex="-1">{{ error }}</p>
 {% elif headers and rows is not none %}
@@ -94,7 +126,9 @@
       </div>
       <pre class="sql-box">{{ sql.text }}</pre>
     {% endif %}
-    {% if outside %}
+    {% if simple %}
+      {% include "_ranking_results.html" %}
+    {% elif outside %}
       {% include "_outside_results.html" %}
     {% else %}
     <div class="toolbar preview-summary">
@@ -127,5 +161,8 @@
     {% endif %}
     {% endif %}
   </section>
+{% endif %}
+{% if simple %}
+  <p class="note om-case-link">Investigation workspace · <a href="{{ url_for('investigations') }}">{{ workspace_label }}</a></p>
 {% endif %}
 {% endblock %}

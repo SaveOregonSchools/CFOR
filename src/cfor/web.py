@@ -4,6 +4,7 @@ import io
 import os
 import pkgutil
 import re
+import sqlite3
 import sys
 import traceback
 from datetime import datetime
@@ -190,6 +191,9 @@ def query_page(qkey):
         return redirect(url_for("home"))
     if request.method == "POST":
         return _execute_query(qkey, _query_form())
+    if qkey == "outside_money" and request.args.get("mode") != "advanced":
+        # Only the fixed landing report runs on GET. Searches stay in POST bodies.
+        return _execute_query(qkey, {"view": "ranking", "_limit": "25"})
     if REGISTRY[qkey].META.get("run_on_get"):
         return _execute_query(qkey, request.args.to_dict(flat=True))
     return _render_query(qkey, form={})
@@ -199,6 +203,17 @@ def ask_cancel():
     from cfor.queries.ask_database import cancel
 
     return {"cancelled": cancel(request.form.get("job", ""))}
+
+
+def org_search():
+    from cfor.org_search import lookup
+
+    try:
+        return lookup(_query_form())
+    except ValueError:
+        abort(400)
+    except (OSError, sqlite3.Error):
+        return {"error": "Committee lookup is unavailable. You can still enter IDs."}, 503
 
 
 def save_review():
@@ -473,6 +488,7 @@ def create_app():
         ("/", "GET", home, "User"),
         ("/statistics", "GET", stats_page, "User"),
         ("/query/<qkey>", "GET POST", query_page, "User"),
+        ("/org-search", "POST", org_search, "User"),
         ("/ask/cancel", "POST", ask_cancel, "User"),
         ("/reviews/save", "POST", save_review, "User"),
         ("/investigations", "GET", investigations, "User"),

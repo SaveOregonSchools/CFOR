@@ -301,10 +301,15 @@ def test_role_permissions_and_query_allowlists(site, monkeypatch):
 
 
 def test_outside_money_regular_user_scope_and_export(site):
+    from test_outside_money import load, tx
+    from test_outside_rank import register
+
+    load(tx(1, 180, "CA", filer="10", day="2024-12-31"))
+    register("10")
     with closing(sqlite3.connect(common.DB_PATH)) as db:
         db.executescript("""
-            CREATE TABLE transactions (tran_date_iso TEXT);
-            INSERT INTO transactions VALUES ('2024-01-01'), ('2024-12-31');
+            CREATE TABLE filers(filer_id, filer);
+            INSERT INTO filers VALUES ('10','Sample Committee');
         """)
     user = site.user
     path = "/query/outside_money"
@@ -312,6 +317,8 @@ def test_outside_money_regular_user_scope_and_export(site):
     page = user.get(path)
     assert page.status_code == 200
     assert 'action="/cfor/query/outside_money"' in page.text
+    assert 'data-search-url="/cfor/org-search"' in page.text and '$180.00' in page.text
+    assert user.post("/org-search", query="Sample").json["results"][0]["id"] == "10"
     assert 'formaction="/cfor/export"' in page.text
     assert 'href="/cfor/investigations">My personal cases</a>' in page.text
     assert user.post(path, qkey="saved_findings").status_code == 400
@@ -322,6 +329,7 @@ def test_outside_money_regular_user_scope_and_export(site):
     assert invalid.status_code == 400 and invalid.mimetype == "text/html"
     assert 'role="alert"' in invalid.text and "Content-Disposition" not in invalid.headers
     site.active = False
+    assert user.post("/org-search", query="Sample").status_code == 403
     assert user.get(path).status_code == 403
 
 

@@ -1,0 +1,38 @@
+<input type="hidden" name="view" value="ranking">
+<input type="hidden" name="sort" value="{{ f.sort }}">
+<details class="om-compact" open>
+<summary>Find a committee or change dates<span>{{ f.start_date }} – {{ f.end_date }}</span></summary>
+<div class="row om-rank-grid">
+  <label>Recipients
+    <select name="committee_type">
+      <option value=""{% if not f.committee_type %} selected{% endif %}>All committees</option>
+      {% for key, name in kinds.items() %}
+        <option value="{{ key }}"{% if f.committee_type == key %} selected{% endif %}>{{ 'PACs' if key == 'PAC' else name ~ 's' }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>From<input type="date" required name="start_date" value="{{ f.start_date }}"></label>
+  <label>Through<input type="date" required name="end_date" value="{{ f.end_date }}"></label>
+  <label>Filer IDs <input name="filer_ids" value="{{ f.filer_ids }}" placeholder="All recipients in this group"></label>
+  <button type="submit">Update ranking</button>
+</div>
+<div class="om-rank-options">
+  <details{% if f.prior_min != '10000' or f.prior_pct != '25' %} open{% endif %}>
+    <summary>Transfer thresholds and list size</summary>
+    <div class="row">
+      <label>Sender’s earlier outside dollars
+        <input type="number" min="0" step="0.01" name="prior_min" placeholder="0" value="{{ f.prior_min }}">
+      </label>
+      <label>Earlier outside share (%)
+        <input type="number" min="0" max="100" step="0.01" name="prior_pct" placeholder="0" value="{{ f.prior_pct }}">
+      </label>
+      <label>Show up to
+        <input name="_limit" type="number" min="1" max="10000" required value="{{ f._limit }}">
+      </label>
+    </div>
+    <p class="hint">Both tests apply to the sender’s cash receipts from the start date through the day before each transfer. Set one to zero to use only the other.</p>
+  </details>
+  <span class="hint">{% if latest %}Data through {{ latest }}{% endif %}</span>
+  <a href="{{ url_for('query_page', qkey='outside_money') }}">Reset</a>
+</div>
+</details>

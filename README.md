@@ -130,11 +130,42 @@ in either advanced mode.
 See [Performance measurements and limits](docs/console-performance.md) for
 the local comparison and verification details.
 
+### Find a committee from a report
+
+Use **Find by name** beside a committee or filer ID field. Enter part of a
+name, a prior name, or an ID. Compare the ID, type and dates for similarly
+named committees. Choose a result to fill the field. Multi-ID fields let you
+add more committees and remove them individually. Manual ID entry still works.
+In name-only searches, **Find** inserts text and the module's usual name
+matching rules apply.
+
+The shared lookup uses the snapshot's filer directory and approved statements.
+IDs found only on the other side of a reported committee transfer are labeled
+separately. The latest recorded type can differ from the type on a transaction
+date. Finding a committee does not guarantee receipts in the selected period.
+
 ### Outside Money
 
-Open **Filers and committees → Outside Money**. The initial period runs
-from January 1 through the latest transaction date in the default view for
-that year. Choose **Try Measure 118 committees**, rank by share, then open
+Open **Filers and committees → Outside Money**. **Simple** automatically ranks
+PACs from January 1 through the latest transaction date in the snapshot year.
+Choose **Outside dollars** for direct cash receipts from reported addresses
+outside Oregon, or **Outside share** to divide this amount by all cash receipts
+including unknown locations. Open **Find a committee or change dates** on a
+phone to adjust the period or compare specific committees.
+
+**Transfer leads** ranks the full value of Oregon-address committee transfers
+whose senders had already received at least $10,000 and 25% of their cash from
+outside Oregon. These adjustable screening thresholds apply from the start date
+through the day before each transfer. Only explicit sender IDs qualify. The
+list includes recipients with no direct outside receipts. Transfers stay
+separate from direct outside dollars because the filings cannot establish the
+original source of a transfer. Select a transfer amount, then the sender's
+earlier outside receipts, to inspect the filings. **Back to ranking** restores
+the list. The CSV includes all matching ranks and the thresholds.
+
+**Advanced** retains the full reports, maps and election filters. Switching
+to Simple keeps dates, recipient IDs and committee type and clears the other
+advanced filters. Choose **Advanced**, then **Try Measure 118 committees**, rank by share and open
 **Money trails** for Oregon Rebate PAC. Choose **Inspect funding** for
 the sender’s contributors or **View earlier receipts** to end the search
 on the day before the transfer.

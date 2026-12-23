@@ -1,0 +1,121 @@
+/* The short path from the PAC ranking to its filings. */
+.om-mode-row, .om-modes, .om-rank-options, .om-rank-tabs, .om-list-heading, .om-list-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.om-mode-row { margin: 14px 0 20px; }
+.om-mode-row .query-intro { margin: 0; font-size: 14px; }
+.om-modes { gap: 3px; padding: 3px; background: #e2eaf1; border-radius: 9px; }
+.workspace .om-modes :is(button, span) {
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  box-shadow: none;
+  font-size: 14px;
+  padding: 6px 16px;
+  min-height: 0;
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+.workspace .om-modes button:hover { color: white; }
+.workspace .om-modes span { background: white; box-shadow: var(--shadow); color: var(--ink); }
+.workspace .om-rank-form { padding: 17px 20px 13px; }
+.om-compact > summary { display: none; color: var(--primary-dark); }
+.om-compact > summary span { display: block; font-size: 13px; font-weight: 400; color: var(--muted); }
+.om-rank-form .om-rank-grid {
+  display: grid;
+  grid-template-columns: 1.1fr minmax(155px, .9fr) minmax(155px, .9fr) 1.6fr auto;
+  align-items: start;
+  gap: 12px;
+  margin: 0;
+}
+.om-rank-grid > :is(label, div) { min-width: 0; font-size: 14px; line-height: 24px; }
+.om-rank-grid > button { margin-top: 29px; }
+.om-rank-form .row input { width: 100%; }
+.om-rank-form .row label { display: block; }
+.om-rank-options { margin-top: 10px; font-size: 13px; color: var(--muted); }
+.om-rank-options details { margin-right: auto; }
+.om-rank-options details[open] { flex-basis: 100%; }
+.om-rank-options summary, .om-ranking-notes summary { color: var(--primary-dark); font-weight: 600; }
+.om-rank-options .row { margin: 10px 0; }
+.om-rank-options .row input { display: block; }
+.om-rank-options .hint { margin: 0; }
+.om-list-heading, .om-list-foot { justify-content: space-between; }
+.om-list-heading h2 { flex: 1 1 300px; }
+.om-rank-tabs { gap: 5px; margin-top: 11px; border-bottom: 1px solid #c6d6e3; }
+.om-simple .om-rank-tabs :is(button.om-drill, span) {
+  min-height: 40px;
+  padding: 8px 14px;
+  font-size: 14px;
+  color: var(--primary-dark);
+  border-bottom: 3px solid transparent;
+  border-radius: 7px 7px 0 0;
+  font-weight: 600;
+  text-decoration: none;
+}
+.om-simple .om-rank-tabs span { background: #deedf4; border-color: var(--primary); }
+.om-rank-info { margin: 12px 0 5px; }
+.om-lead-rule, .om-list-foot, .om-ranking-notes, .om-case-link { font-size: 13px; color: var(--muted); }
+.om-lead-rule { margin: 4px 0 14px; }
+.om-list-foot, .om-ranking-notes, .om-case-link { margin-top: 14px; }
+.om-simple .om-ranked { max-height: none; }
+.om-simple .om-ranked tr > :first-child { width: 55px; min-width: 45px; text-align: center; }
+.om-simple .om-ranked td:nth-child(2) { width: 31%; min-width: 165px; }
+.om-simple .om-ranked tr > :nth-child(n+3) { text-align: right; }
+.om-ranked .om-meter { margin-left: auto; max-width: 88px; }
+.om-ranked th[aria-sort] { color: var(--primary-dark); background: #d4ebf4; }
+.om-ranked th[aria-sort]::after { content: ' ↓'; }
+.om-ranked .om-position { font-weight: 700; color: var(--muted); }
+.om-ranked .om-none { color: var(--muted); }
+.om-simple .om-ranked td.om-ranked-value { background-color: #eff8fb; }
+.om-simple .om-ranked button.om-drill { display: inline; }
+.om-back { margin: 0 0 12px; }
+@media (max-width: 1090px) {
+  .om-rank-form .om-rank-grid { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .om-rank-grid > :has([name=filer_ids]) { grid-column: span 2; }
+}
+@media (max-width: 840px) {
+  .om-ranked:has(.om-labeled) { overflow: visible; background: transparent; box-shadow: none; border: none; }
+  .om-ranked .om-labeled, .om-ranked .om-labeled tbody { width: 100%; display: block; }
+  .om-ranked .om-labeled thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .om-ranked .om-labeled tbody tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    margin-bottom: 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    overflow: hidden;
+    position: relative;
+    background: white;
+  }
+  .om-simple .om-ranked .om-labeled tbody tr td {
+    min-width: 0;
+    width: 100%;
+    display: block;
+    padding: 9px 12px;
+    text-align: left;
+    border: 0;
+    background: white;
+  }
+  .om-ranked .om-labeled td:nth-child(n+3)::before {
+    display: block; content: attr(data-title); font-size: 12px; color: var(--muted); margin-bottom: 3px;
+  }
+  .om-simple .om-ranked .om-labeled tr td:first-child { position: absolute; top: 0; width: 40px; }
+  .om-ranked .om-labeled tr td:nth-child(-n+2)::before { display: none; }
+  .om-simple .om-ranked .om-labeled tr td:nth-child(2) { grid-column: 1/-1; padding-left: 48px; border-bottom: 1px solid var(--border); }
+  .om-simple .om-ranked .om-labeled tr td.om-ranked-value { background: #eff8fb; }
+  .om-ranked .om-meter { margin-left: 0; }
+}
+@media (max-width: 620px) {
+  .om-compact > summary { display: list-item; }
+  .om-compact[open] > summary { margin-bottom: 12px; }
+  .om-rank-form .om-rank-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .om-rank-grid > :is(button, label:first-child) { grid-column: 1/-1; margin-top: 0; }
+  .workspace .om-rank-form { padding: 14px; }
+  .om-rank-form .om-rank-grid input[type=date] { font-size: 13px; padding-inline: 5px; }
+  .om-rank-tabs { gap: 3px; flex-wrap: nowrap; }
+  .om-simple .om-rank-tabs :is(button.om-drill, span) { padding: 6px; text-align: center; font-size: 13px; flex: 1; }
+  .om-mode-row .query-intro { display: none; }
+}

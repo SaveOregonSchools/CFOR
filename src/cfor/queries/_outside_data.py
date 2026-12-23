@@ -136,9 +136,14 @@ def prepare(conn, f, focus):
                {filename} source_filename, {line} source_line_number
         FROM transactions t WHERE {" AND ".join(conditions)}
     """
-    if f["view"] == "trails":
-        sender = f["upstream_id"]
-        if sender:
+    if f["view"] in ("trails", "ranking"):
+        if f["view"] == "ranking":
+            # Keep the full recipient scope for the direct-share denominator. Derive
+            # the transfer subset from those exact receipts, including historical PAC status.
+            conn.execute(f"CREATE TEMP TABLE om AS {base}", params)
+            base, params = "SELECT * FROM om", []
+        elif f["upstream_id"]:
+            sender = f["upstream_id"]
             if not re.fullmatch("[0-9]+", sender):
                 raise ValueError("Use one numeric sending committee ID.")
             base += " AND t.CONTRIBUTOR_PAYEE_COMMITTEE_ID = ?"
@@ -148,6 +153,8 @@ def prepare(conn, f, focus):
             WHERE place = 'OR' AND contributor_id <> '' AND contributor_id <> filer_id
         """, params)
         _trails(conn, f, country)
+        if f["view"] == "ranking":
+            _rank(conn)
     else:
         where, selection = _selection(f, focus)
         conn.execute(f"""
@@ -200,8 +207,36 @@ TRAILS = """
 """
 
 
+def _rank(conn):
+    """Aggregate each side independently so multiple transfers never multiply direct receipts."""
+    conn.execute(f"""
+        CREATE TEMP TABLE ranking AS
+        WITH cash AS (
+            SELECT filer_id, substr(MAX(date || recipient), 11) recipient,
+                   COUNT(DISTINCT recipient) names_reported, {MIX}, SUM({OUTSIDE}) receipts
+            FROM om GROUP BY filer_id
+        ), links AS (
+            SELECT filer_id, SUM(amount) linked, COUNT(*) transfers,
+                   COUNT(DISTINCT contributor_id) senders
+            FROM paths GROUP BY filer_id
+        )
+        SELECT filer_id, recipient, names_reported, outside, 100.0 * outside / total outside_pct,
+               total, unknown, receipts, coalesce(linked, 0) linked,
+               coalesce(transfers, 0) transfers, coalesce(senders, 0) senders
+        FROM cash LEFT JOIN links USING (filer_id)
+    """)
+
+
 def query(f):
     view = f["view"]
+    if view == "ranking":
+        order = {"amount": "outside DESC, outside_pct DESC", "share": "outside_pct DESC, outside DESC",
+                 "linked": "linked DESC, senders DESC, transfers DESC"}[f["sort"]]
+        metric = "linked" if f["sort"] == "linked" else "outside"
+        return f"""
+            SELECT ROW_NUMBER() OVER (ORDER BY {order}, filer_id) rank, *
+            FROM ranking WHERE {metric} > 0 OR ? ORDER BY rank
+        """, [bool(f["filer_ids"])]
     if view == "trails":
         return "SELECT * FROM paths ORDER BY amount DESC, date DESC, transaction_id", []
     if view == "receipts":
@@ -240,6 +275,14 @@ def query(f):
 
 
 def overview(conn, f):
+    if f["view"] == "ranking":
+        counts = dict(conn.execute("""
+            SELECT COUNT(*) recipients, COUNT(CASE WHEN outside > 0 THEN 1 END) direct_count,
+                   COUNT(CASE WHEN linked > 0 THEN 1 END) linked_count FROM ranking
+        """).fetchone())
+        metric = "linked_count" if f["sort"] == "linked" else "direct_count"
+        counts["matched"] = counts["recipients" if f["filer_ids"] else metric]
+        return counts
     if f["view"] == "trails":
         return dict(conn.execute("""
             SELECT COUNT(*) receipts, SUM(amount) total,

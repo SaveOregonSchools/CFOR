@@ -1,0 +1,140 @@
+{% set f = outside.filters %}
+{% set kind = {'PAC':'PACs', 'CC':'Candidate committees', 'CPC':'Petition committees'}.get(f.committee_type, 'Committees') %}
+{% set nav = 'om-navigate' if ranking else 'filters' %}
+{% macro money(value) -%}{{ '${:,.2f}'.format(value|float) }}{%- endmacro %}
+{% macro count(n, word) -%}{{ '{:,}'.format(n) }} {{ word }}{{ '' if n == 1 else 's' }}{%- endmacro %}
+{% macro drill(changes, label, title='') -%}
+  <button type="submit" name="drill" form="{{ nav }}" class="om-drill" value='{{ changes|tojson }}'{% if title %} aria-label="{{ title }}"{% endif %}>{{ label }}</button>
+{%- endmacro %}
+{% macro export(label) -%}
+  <button type="submit" form="{{ nav }}" formaction="{{ url_for('export') }}" class="secondary">{{ icon('download') }}{{ label }}</button>
+{%- endmacro %}
+{% macro thresholds() -%}
+  {%- set dollars = f.prior_min|float -%}
+  {%- set percent = f.prior_pct|float -%}
+  at least {% if dollars %}{{ '${:,}'.format(dollars|int) if dollars == dollars|int else money(dollars) }}{% endif %}
+  {%- if dollars and percent %} and {% endif -%}
+  {% if percent %}{{ '{:g}'.format(percent) }}% of cash receipts{% endif %} from outside Oregon earlier in this period
+{%- endmacro %}
+<div class="om-results om-simple">
+{% if ranking %}
+  <form method="post" action="{{ url_for('query_page', qkey=qkey) }}" id="om-navigate">
+    {{ csrf_field() }}
+    <input type="hidden" name="qkey" value="{{ qkey }}">
+    {% for key, value in f.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+  </form>
+  <div class="toolbar om-list-heading">
+    <h2 id="result-title">{{ kind }} ranked by {{ module.RANK_SORT[f.sort]|lower }}</h2>
+    {{ export('Export ranking') }}
+  </div>
+  <nav class="om-rank-tabs" aria-label="Rank committees by">
+    {% for key, label in module.RANK_SORT.items() %}
+      {% if key == f.sort %}<span aria-current="page">{{ label }}</span>
+      {% else %}<button type="submit" name="drill" form="filters" class="om-drill" value='{{ {"sort":key}|tojson }}'>{{ label }}</button>{% endif %}
+    {% endfor %}
+  </nav>
+  <p class="om-rank-info">
+    {% if f.sort == 'linked' %}
+      <b>{{ outside.linked_count }} of {{ outside.recipients }}</b> received a qualifying transfer.
+      Select a transfer amount to check the sender’s earlier receipts.
+    {% else %}
+      <b>{{ outside.direct_count }} of {{ outside.recipients }}</b> received cash directly from outside Oregon.
+      {% if f.sort == 'share' %}Share includes unknown locations in the total. Check the dollar amount for small campaigns.{% else %}Select an amount to see the filings.{% endif %}
+    {% endif %}
+  </p>
+  <p class="om-lead-rule"><b>Transfer leads</b> show full transfers from Oregon addresses where the sender received {{ thresholds() }}. These amounts may include Oregon funds.</p>
+  {% if outside.latest and f.end_date > outside.latest %}
+    <p class="report-note">The selected end date extends beyond the latest transaction on {{ outside.latest }}.</p>
+  {% endif %}
+  {% if rows %}
+    <div class="result-grid om-table om-ranked" tabindex="0" role="region" aria-label="{{ kind }} ranking">
+      <table>
+        <thead><tr><th>Rank</th><th>Recipient</th>
+          <th{% if f.sort == 'amount' %} aria-sort="descending"{% endif %}>Direct outside</th>
+          <th{% if f.sort == 'share' %} aria-sort="descending"{% endif %}>Outside share</th>
+          <th>All cash</th>
+          <th{% if f.sort == 'linked' %} aria-sort="descending"{% endif %}>Transfer leads</th></tr></thead>
+        <tbody>
+        {% for r in rows %}
+          <tr>
+            <td><span class="om-position">{{ r.rank }}</span></td>
+            <td><strong>{{ r.recipient }}</strong><small>Filer {{ r.filer_id }}{% if r.names_reported > 1 %} · Latest of {{ r.names_reported }} names{% endif %}</small></td>
+            <td{% if f.sort == 'amount' %} class="om-ranked-value"{% endif %}>
+              {% if r.receipts %}{{ drill({'view':'receipts','filer_ids':r.filer_id}, money(r.outside), 'Direct outside receipts for ' ~ r.recipient ~ ' · ' ~ money(r.outside)) }}
+                <small>{{ count(r.receipts, 'receipt') }}</small>
+              {% else %}$0.00{% endif %}
+            </td>
+            <td{% if f.sort == 'share' %} class="om-ranked-value"{% endif %}><strong>{{ r.outside_pct }}%</strong><div class="om-meter"><i style="width: {{ r.outside_pct }}%"></i></div></td>
+            <td>{{ money(r.total) }}{% if r.unknown|float > 0 %}<small>{{ money(r.unknown) }} unknown</small>{% endif %}</td>
+            <td{% if f.sort == 'linked' %} class="om-ranked-value"{% endif %}>
+              {% if r.transfers %}{{ drill({'view':'trails','filer_ids':r.filer_id}, money(r.linked), 'Transfer leads for ' ~ r.recipient ~ ' · ' ~ money(r.linked)) }}
+                <small>{{ count(r.transfers, 'transfer') }} · {{ count(r.senders, 'sender') }}</small>
+              {% else %}<span class="om-none">None</span>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="toolbar om-list-foot">
+      <span>Showing {{ rows|length }} of {{ outside.matched }} · {{ f.start_date }} through {{ f.end_date }}</span>
+      {% if more and rows|length < 10000 %}
+        <form method="post" action="{{ url_for('query_page', qkey=qkey) }}">
+          {{ csrf_field() }}
+          {% for key, value in f.items() if key != '_limit' %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+          <button type="submit" name="_limit" value="{{ [outside.matched, 10000]|min }}" class="om-drill">Show {{ 'all' if outside.matched <= 10000 else '10,000' }}</button>
+        </form>
+      {% endif %}
+    </div>
+  {% else %}
+    <p class="note">No matching committees. Try a wider period or all committee types.{% if f.sort == 'linked' %} You can also lower the transfer thresholds.{% endif %}</p>
+  {% endif %}
+  <details class="om-ranking-notes">
+    <summary>How to read these rankings</summary>
+    <p>CFOR groups positive, current, complete cash contributions by recipient ID. Committee type comes from the approved registration at the end of each receipt day. Missing registrations can exclude records. All committees removes this requirement.</p>
+    <p>Outside means the reported contributor address is outside Oregon. Unknown and unitemized amounts stay in all cash. The share is direct outside dollars divided by all cash. Gross receipts can include the same funds at several committees.</p>
+    <p>Each transfer lead requires an Oregon address and a different sender committee ID. Only earlier calendar days count toward the sender tests. Review the filings to assess a link. A lead establishes neither the original funding source nor wrongdoing.</p>
+  </details>
+{% else %}
+  {% set trails = outside.view == 'trails' %}
+  <form method="post" action="{{ url_for('query_page', qkey=qkey) }}" class="om-back">
+    {{ csrf_field() }}
+    {% for key, value in form.back.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    <button class="om-drill" type="submit">← Back to ranking</button>
+  </form>
+  <div class="toolbar om-list-heading">
+    <h2 id="result-title">{{ 'Transfer leads' if trails else 'Direct outside receipts' }}{% if rows %} · {{ rows[0].recipient }}{% endif %}</h2>
+    {{ export('Export filings') }}
+  </div>
+  <p class="om-rank-info"><b>{{ money(((outside.total if trails else outside.selected) or 0) / 100) }} · {{ count(outside.receipts or 0, 'transfer' if trails else 'receipt') }}</b> · Filer {{ f.filer_ids }} · {{ f.start_date }} through {{ f.end_date }}</p>
+  {% if trails %}<p class="om-lead-rule">Each sender reported {{ thresholds() }}. Open the sender’s earlier receipts to check the timing. The transfer’s original funding source is unverified.</p>{% endif %}
+  {% if rows %}
+    <div class="result-grid om-table om-filings" tabindex="0" role="region" aria-label="Underlying filings">
+      <table>
+        <thead><tr><th>Date & filing</th><th>{{ 'Oregon sender' if trails else 'Contributor' }}</th>
+          <th>{{ 'Transfer' if trails else 'Amount' }}</th>
+          <th>{{ 'Sender’s earlier outside receipts' if trails else 'Reported address' }}</th><th>Investigation</th></tr></thead>
+        <tbody>
+          {% for r in rows %}
+          <tr>
+            <td>{{ r.date }}<small><a href="https://secure.sos.state.or.us/orestar/gotoPublicTransactionDetail.do?tranRsn={{ r.transaction_id|urlencode }}" target="_blank" rel="noopener noreferrer">#{{ r.transaction_id }} ↗</a></small></td>
+            <td><strong>{{ r.contributor or 'Unspecified' }}</strong>{% if r.contributor_id %}<small>Filer {{ r.contributor_id }}</small>{% endif %}</td>
+            <td><strong>{{ money(r.amount) }}</strong></td>
+            {% if trails %}
+              <td>{{ drill({'view':'receipts', 'sender':r.contributor_id, 'region':'outside', 'end_date':module.prior_day(r.date)}, money(r.prior_outside)) }}
+                <small>of {{ money(r.prior_total) }} before {{ r.date }}</small></td>
+            {% else %}
+              <td>{{ [r.city,r.state,r.country]|select|join(', ') }}</td>
+            {% endif %}
+            <td>{{ module.review_html(outside.view,r)|safe }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if more %}<p class="note">Showing the first {{ rows|length }} filings. Export filings for all rows.</p>{% endif %}
+  {% else %}
+    <p class="note">No matching filings.</p>
+  {% endif %}
+{% endif %}
+</div>

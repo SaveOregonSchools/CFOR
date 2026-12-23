@@ -21,6 +21,9 @@ MODULE_HELP = {
     "outside_money": _entry(
         "Find the committees reporting the most out-of-state funding and inspect the receipts behind each amount.",
         [
+            "Simple opens with PACs ranked by outside dollars. Choose Outside share or Transfer leads to reorder the list. Find by name lets you choose one or more committees without looking up IDs elsewhere.",
+            "Transfer leads ranks the full value of transfers from Oregon-address committees that received at least $10,000 and 25% of their cash from outside Oregon earlier in the selected period. Change either threshold under Transfer thresholds and list size. The source of the transferred dollars is unverified.",
+            "Select an amount for the underlying filings. On a transfer, select the sender’s earlier outside amount to see its contributors. Back to ranking restores the previous list. Advanced opens more filters, reports and charts.",
             "Dates refer to the transaction, inclusive. The initial period starts January 1 of the latest year in the database. Cash and in-kind contributions have separate reports. Only positive, current, complete, nondeleted contributions count.",
             "Outside Oregon combines other US states, DC and territories with international addresses. Miscellaneous receipts, missing geography and contradictory addresses stay unknown. Unknown dollars remain in the denominator.",
             "A contributor filter changes the selected dollars and share. Each denominator includes all sources of the chosen contribution type for the recipient and period. Recipient ranking minimums leave the overview intact. The map and monthly chart cover all sources.",
@@ -29,13 +32,15 @@ MODULE_HELP = {
         ],
         ["Comparing committees by funding share and dollars.", "Identifying out-of-state sources that contributed to multiple committees.", "Checking how much outside money a sending committee had received before a transfer."],
         [
-            _example("Compare two committees active on Measure 118", ["Choose Try Measure 118 committees", "Rank by Share", "Open Money trails for Oregon Rebate PAC"],
+            _example("Find PACs receiving transfers worth checking", ["Choose Transfer leads", "Select a transfer amount", "Select the sender’s earlier outside receipts"],
+                     "Compare the prior receipts with the transfer date and examine the underlying filings."),
+            _example("Compare two committees active on Measure 118", ["Choose Advanced", "Choose Try Measure 118 committees", "Rank by Share", "Open Money trails for Oregon Rebate PAC"],
                      "Compare the rankings. Inspect the Oregon sender’s funding separately and check the linked reports."),
-            _example("Find candidates receiving substantial outside support", ["Start date 2024-01-01", "End date 2024-12-31", "Election contains 2024 General", "Office or district contains State Representative", "Minimum selected share 40"],
+            _example("Find candidates receiving substantial outside support", ["Choose Advanced", "Choose Candidate committee", "Start date 2024-01-01", "End date 2024-12-31", "Election contains 2024 General", "Office or district contains State Representative", "Minimum selected share 40"],
                      "Check the unknown dollars and total raised. Select an outside amount to see individual filings."),
-            _example("Look for contributions from one state", ["Select Sources", "Contributor location CA", "Choose a period"],
+            _example("Look for contributions from one state", ["Choose Advanced", "Select Sources", "Contributor location CA", "Choose a period"],
                      "Select the recipient count for a source to see which committees reported receiving money."),
-            _example("Trace earlier funding of a committee", ["Choose Money trails", "Recipient committee type Candidate committee", "Minimum earlier outside dollars 100000"],
+            _example("Trace earlier funding of a committee", ["Choose Advanced", "Choose Money trails", "Recipient committee type Candidate committee", "Minimum earlier outside dollars 100000"],
                      "Review transfers from committees with at least $100,000 in outside receipts since your start date and before the transfer day."),
         ],
         [

@@ -15,7 +15,7 @@ from flask import render_template
 from cfor.common import connect_ro
 from cfor.db_statistics import statistics
 from cfor.queries import _outside_data as data
-from cfor.queries._outside_elections import render_election_fields
+from cfor.queries._outside_elections import COMMITTEE_TYPES, render_election_fields
 from cfor.queries._outside_review import review_html
 
 META = {
@@ -39,9 +39,14 @@ BOOKS = (
     "Political Party Committee", "Unregistered Committee", "Candidate & Immediate Family", "Other",
 )
 SORT = {"amount": "Selected dollars", "share": "Selected share", "count": "Receipt count"}
+RANK_SORT = {"amount": "Outside dollars", "share": "Outside share", "linked": "Transfer leads"}
+RANK_DEFAULTS = {"committee_type": "PAC", "prior_min": "10000", "prior_pct": "25", "sort": "amount"}
+RANK_FIELDS = ("start_date", "end_date", "filer_ids", "_limit", *RANK_DEFAULTS)
 MIX = "selected selected_pct total outside outside_pct oregon other_us international unknown receipts all_receipts"
 RANK = "location selected receipts recipients first_date last_date"
 COLUMNS = {
+    "ranking": "rank filer_id recipient names_reported outside outside_pct total unknown receipts "
+               "linked transfers senders",
     "recipients": "filer_id recipient names_reported " + MIX,
     "timeline": "month " + MIX,
     "sources": "contributor contributor_id contributor_type place " + RANK,
@@ -52,7 +57,7 @@ COLUMNS = {
     "trails": "transaction_id date filer_id recipient contributor_id contributor amount "
               "upstream_outside upstream_total upstream_pct prior_outside prior_total source_filename source_line_number",
 }
-MONEY = set("selected total outside oregon other_us international unknown amount "
+MONEY = set("selected total outside oregon other_us international unknown amount linked "
             "upstream_outside upstream_total prior_outside prior_total".split())
 CONTEXT = "start_date end_date subtype".split()
 SOURCE = "region contributor book_type focus".split()
@@ -91,6 +96,11 @@ def _label(groups):
 
 def render_fields(form):
     defaults = _defaults()
+    if form.get("view") == "ranking":
+        return render_template(
+            "_ranking_fields.html", f=defaults | _ranking(form),
+            kinds=COMMITTEE_TYPES, latest=defaults["end_date"],
+        )
     values = defaults | form
     try:
         label = _label(_focus(values["focus"]))
@@ -103,12 +113,28 @@ def render_fields(form):
     )
 
 
+def _ranking(form):
+    # Only these inputs can affect the simple ranking. In particular, never
+    # silently carry a contributor, in-kind or election filter into the list.
+    values = RANK_DEFAULTS | {k: form[k].strip() for k in RANK_FIELDS if k in form}
+    return dict(values, view="ranking")
+
+
 def navigate(form):
     """POST buttons carry only the changes to the *submitted* report, never SQL."""
     if form.get("example") == "118":
         return dict(view="recipients", start_date="2024-01-01", end_date="2024-12-31",
                     filer_ids="23800, 23799", _limit=form.get("_limit", "50"))
     fields = {k: v.strip() for k, v in form.items() if k in FIELDS}
+    if form.get("mode") == "simple":
+        return _ranking({k: fields[k] for k in ("start_date", "end_date", "filer_ids",
+                                                 "committee_type") if k in fields} | {"_limit": "25"})
+    if fields.get("view") == "ranking":
+        fields = _ranking(fields)
+        if form.get("mode") == "advanced":
+            fields.update(view="recipients", sort="amount")
+            return _active_fields(fields)
+    back = None
     if form.get("drill"):
         try:
             delta = json.loads(form["drill"])
@@ -119,6 +145,10 @@ def navigate(form):
         if (not isinstance(delta, dict) or not set(delta) <= allowed
                 or any(not isinstance(v, str) for v in delta.values())):
             raise ValueError("Choose a result to explore.")
+        if fields.get("view") == "ranking" and delta.get("view") in ("receipts", "trails"):
+            back = fields.copy()
+        elif form.get("back_view") == "ranking" and "sender" in delta:
+            back = _ranking({k: form["back_" + k] for k in RANK_FIELDS if "back_" + k in form})
         if "sender" in delta:
             # The upstream committee must be examined independently of the recipient's filters.
             fields = {k: fields[k] for k in ("start_date", "end_date", "_limit") if k in fields}
@@ -137,11 +167,16 @@ def navigate(form):
             fields["start_date"] = max(fields.get("start_date", ""), day.isoformat())
             fields["end_date"] = min(fields.get("end_date") or last.isoformat(), last.isoformat())
         fields.update(delta)
-    return _active_fields(fields)
+    fields = _active_fields(fields)
+    if back and fields.get("view") in ("receipts", "trails"):
+        fields["back"] = back
+    return fields
 
 
 def _active_fields(fields):
     """Ignore controls hidden by the current view on both HTML and direct CSV requests."""
+    if fields.get("view") == "ranking":
+        return _ranking(fields)
     if fields.get("view") == "trails":
         for k in SOURCE:
             fields.pop(k, None)
@@ -181,7 +216,8 @@ def _hundredths(raw, label):
 
 def _filters(form):
     f = _defaults() | _active_fields({k: v.strip() for k, v in form.items() if k in FIELDS})
-    if f["view"] not in VIEWS or f["subtype"] not in TYPES or f["sort"] not in SORT:
+    ranking = f["view"] == "ranking"
+    if f["view"] not in COLUMNS or f["subtype"] not in TYPES or f["sort"] not in (RANK_SORT if ranking else SORT):
         raise ValueError("Choose a listed report, contribution type and sort order.")
     if f["book_type"] and f["book_type"] not in BOOKS:
         raise ValueError("Choose a listed contributor type.")
@@ -193,10 +229,14 @@ def _filters(form):
     f["prior_points"] = _hundredths(f["prior_pct"], "Minimum earlier outside share")
     if max(f["basis_points"], f["prior_points"]) > 10000:
         raise ValueError("Minimum share must be between 0 and 100%.")
+    if ranking and not (f["prior_cents"] or f["prior_points"]):
+        raise ValueError("Set at least one sender threshold above zero to identify transfer leads.")
     keys = RECIPIENT + (TRAIL_FIELDS if f["view"] == "trails" else SOURCE + ["shared"])
     if f["view"] == "recipients":
         keys += ["min_amount", "min_pct", "sort"]
-    f["filters"] = json.dumps({k: f[k] for k in keys if f[k]}, ensure_ascii=False)
+    if ranking:
+        keys = ["view", "committee_type", "filer_ids", "sort", "prior_min", "prior_pct"]
+    f["filters"] = json.dumps({k: f[k] for k in keys if ranking or f[k]}, ensure_ascii=False)
     return f
 
 

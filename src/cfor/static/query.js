@@ -9,6 +9,15 @@
 
   const form = document.querySelector('.query-form');
   if (form.dataset.module === 'outside_money') {
+    const compact = form.querySelector('.om-compact');
+    if (compact) {
+      const phone = window.matchMedia('(max-width: 620px)');
+      const adapt = () => {
+        compact.open = !phone.matches || !!form.elements.filer_ids.value || !!document.querySelector('.err');
+      };
+      adapt();
+      phone.addEventListener('change', adapt);
+    }
     const table = document.querySelector('.om-table table');
     if (table) {
       const titles = Array.from(table.tHead.rows[0].cells, cell => cell.textContent);
